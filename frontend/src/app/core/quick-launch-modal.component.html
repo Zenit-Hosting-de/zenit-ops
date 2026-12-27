@@ -1,0 +1,385 @@
+@if (isOpen()) {
+  <div class="ql-backdrop" role="presentation" (click)="onBackdropClick($event)">
+    <div
+      class="ql-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ql-dialog-title"
+      aria-describedby="ql-dialog-subtitle"
+      tabindex="-1"
+      cdkTrapFocus
+      (click)="$event.stopPropagation()"
+    >
+      <header class="ql-header">
+        <div class="ql-header__lead">
+          <span class="ql-header__icon" aria-hidden="true">
+            <z-icon name="rocket_launch" size="md" />
+          </span>
+          <div class="ql-header__titles">
+            <h2 id="ql-dialog-title" class="title-sm ql-title">Schnellstart</h2>
+            <p id="ql-dialog-subtitle" class="caption ql-subtitle">
+              Pipeline, Agent-Prompt oder Quick-Task direkt von überall starten.
+            </p>
+          </div>
+        </div>
+        <button
+          zBtn="ghost"
+          size="sm"
+          [iconOnly]="true"
+          type="button"
+          aria-label="Schnellstart schließen"
+          (click)="close()"
+        >
+          <z-icon name="close" size="sm" />
+        </button>
+      </header>
+
+      <div class="ql-body">
+        <div class="ql-top-controls">
+          <z-segment
+            [options]="tabOptions"
+            [value]="activeTab()"
+            (valueChange)="onTabChange($event)"
+            ariaLabel="Schnellstart-Aktion wählen"
+          />
+
+          @if (state.workspaces().length === 0) {
+            <div class="ql-notice" role="status" aria-live="polite">
+              <span class="body-sm">
+                Noch kein Workspace eingerichtet. Lege zuerst ein Projekt an.
+              </span>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="goToSetup()"
+              >
+                <z-icon name="add_circle" size="sm" />
+                Projekt einrichten
+              </button>
+            </div>
+          } @else {
+            <div class="ql-row-2">
+              <z-field label="Workspace" for="ql-workspace">
+                <z-select size="sm">
+                  <select
+                    id="ql-workspace"
+                    [value]="selectedWsId()"
+                    (change)="onWorkspaceChange($event)"
+                  >
+                    @for (ws of state.workspaces(); track ws.id) {
+                      <option [value]="ws.id" [selected]="ws.id === selectedWsId()">
+                        {{ ws.name }}{{ ws.group ? ' · ' + ws.group : '' }}
+                      </option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+
+              @if (activeTab() === 'pipeline') {
+                <z-field
+                  label="Start-Ebene"
+                  for="ql-start-layer"
+                  [hint]="
+                    selectedLayerIsHub()
+                      ? 'Steuerer-Hub erkannt — verteilt Subtasks automatisch an passende Repos.'
+                      : workspaceLayers().length > 0
+                        ? 'Einstiegs-Ebene für diesen Pipeline-Lauf.'
+                        : 'Für Pipelines mindestens eine Ebene konfigurieren.'
+                  "
+                >
+                  <z-select size="sm">
+                    <select
+                      id="ql-start-layer"
+                      [value]="startLayer()"
+                      [disabled]="workspaceLayers().length === 0"
+                      (change)="onStartLayerChange($event)"
+                    >
+                      @if (workspaceLayers().length === 0) {
+                        <option value="">Keine Ebenen konfiguriert</option>
+                      } @else {
+                        @for (layer of workspaceLayers(); track layer.id) {
+                          <option [value]="layer.id" [selected]="layer.id === startLayer()">
+                            {{ layer.name || layer.id }}{{ isOrchestratorLayer(layer) ? ' (Steuerer-Hub)' : '' }}
+                          </option>
+                        }
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              } @else if (activeTab() === 'prompt') {
+                <div class="ql-provider-strip">
+                  <div>
+                    <div class="caption z-subtle">Aktiver AI-Provider</div>
+                    <div class="body-sm z-mono">{{ state.activeProvider() }}</div>
+                  </div>
+                  <z-badge status="info" [dot]="true">Einzel-Agent</z-badge>
+                </div>
+              } @else {
+                <z-field label="Priorität" for="ql-task-priority">
+                  <z-select size="sm">
+                    <select
+                      id="ql-task-priority"
+                      [value]="taskPriority()"
+                      (change)="onTaskPriorityChange($event)"
+                    >
+                      @for (p of priorityOptions; track p.value) {
+                        <option [value]="p.value" [selected]="p.value === taskPriority()">
+                          {{ p.label }}
+                        </option>
+                      }
+                    </select>
+                  </z-select>
+                </z-field>
+              }
+            </div>
+          }
+        </div>
+
+        <div class="ql-chips-block">
+          <div class="ql-chips-header">
+            <span id="ql-chips-label" class="caption z-subtle">Gespeicherte Vorlagen</span>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [attr.aria-expanded]="saveTemplateOpen()"
+              [attr.aria-controls]="saveTemplateOpen() ? 'ql-save-tpl-panel' : null"
+              (click)="toggleSaveTemplate()"
+            >
+              <z-icon name="bookmark_add" size="sm" />
+              Als Vorlage speichern
+            </button>
+          </div>
+
+          @if (saveTemplateOpen()) {
+            <div id="ql-save-tpl-panel" class="ql-save-tpl-row">
+              <input
+                zInput
+                type="text"
+                class="ql-save-tpl-input"
+                aria-label="Vorlagenname"
+                placeholder="Name der Vorlage…"
+                [value]="templateName()"
+                (input)="onTemplateNameInput($event)"
+                (keydown.enter)="saveCurrentAsTemplate()"
+              />
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="savingTemplate()"
+                [disabled]="!canSaveTemplate()"
+                (click)="saveCurrentAsTemplate()"
+              >
+                <z-icon name="save" size="sm" />
+                Speichern
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="closeSaveTemplate()"
+              >
+                Abbrechen
+              </button>
+            </div>
+          }
+
+          @if (visibleTemplates().length > 0) {
+            <div class="ql-chips" role="group" aria-labelledby="ql-chips-label">
+              @for (tpl of visibleTemplates(); track tpl.id) {
+                <span class="ql-chip-wrap">
+                  <button
+                    type="button"
+                    class="ql-chip caption"
+                    [title]="tpl.description || tpl.title"
+                    (click)="applyTemplate(tpl)"
+                  >
+                    <z-icon name="bookmark" size="sm" />
+                    <span>{{ tpl.title }}</span>
+                  </button>
+                  @if (!tpl.builtin) {
+                    <button
+                      type="button"
+                      class="ql-chip-del caption"
+                      [disabled]="deletingTemplateId() === tpl.id"
+                      [attr.aria-label]="'Vorlage ' + tpl.title + ' löschen'"
+                      title="Vorlage löschen"
+                      (click)="deleteTemplate($event, tpl)"
+                    >
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  }
+                </span>
+              }
+            </div>
+          }
+        </div>
+
+        @if (activeTab() === 'pipeline') {
+          @if (state.workspaces().length > 0 && workspaceLayers().length === 0) {
+            <div class="ql-notice" role="status" aria-live="polite">
+              <span class="body-sm">
+                Dieser Workspace hat noch keine Pipeline-Ebenen. Konfiguriere Ebenen unter „Pipelines“ oder starte einen Agent-Prompt.
+              </span>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="openPipelinesConfig()"
+              >
+                <z-icon name="alt_route" size="sm" />
+                Ebenen einrichten
+              </button>
+            </div>
+          }
+
+          <z-field
+            label="Aufgabe / Ticket"
+            for="ql-pipeline-ticket"
+            hint="Beschreibe das gewünschte Feature, den Bugfix oder das Refactoring über alle betroffenen Ebenen."
+          >
+            <textarea
+              #pipelineInput
+              zInput
+              id="ql-pipeline-ticket"
+              class="ql-textarea"
+              placeholder="z. B. Neuen Endpunkt für Audit-Logs im Backend ergänzen und Filter-Ansicht im Frontend anbinden…"
+              [value]="ticket()"
+              (input)="onTicketInput($event)"
+            ></textarea>
+          </z-field>
+
+          <div class="ql-toggles">
+            <div class="ql-toggle-item">
+              <z-toggle
+                [checked]="autoPlan()"
+                (checkedChange)="autoPlan.set($event)"
+                ariaLabelledby="ql-auto-plan-label"
+                ariaDescribedby="ql-auto-plan-desc"
+              />
+              <div>
+                <div id="ql-auto-plan-label" class="body-sm">Auto-Plan</div>
+                <div id="ql-auto-plan-desc" class="caption z-subtle">Zerlegt das Ticket vorab in gezielte Ebenen-Aufgaben</div>
+              </div>
+            </div>
+
+            <div class="ql-toggle-item">
+              <z-toggle
+                [checked]="useWorktrees()"
+                (checkedChange)="useWorktrees.set($event)"
+                ariaLabelledby="ql-worktrees-label"
+                ariaDescribedby="ql-worktrees-desc"
+              />
+              <div>
+                <div id="ql-worktrees-label" class="body-sm">Git Worktrees</div>
+                <div id="ql-worktrees-desc" class="caption z-subtle">Arbeitet sauber auf isolierten Branches</div>
+              </div>
+            </div>
+          </div>
+        } @else if (activeTab() === 'prompt') {
+          <z-field
+            label="Agent-Prompt"
+            for="ql-prompt-input"
+            hint="Startet sofort einen einzelnen Agent-Job im gewählten Workspace und öffnet Mission Control."
+          >
+            <textarea
+              #promptInput
+              zInput
+              id="ql-prompt-input"
+              class="ql-textarea"
+              placeholder="z. B. Analysiere die Fehlerbehandlung im API-Client und ergänze fehlende Unit-Tests…"
+              [value]="promptText()"
+              (input)="onPromptInput($event)"
+            ></textarea>
+          </z-field>
+        } @else {
+          <z-field label="Titel" for="ql-task-title">
+            <input
+              #taskTitleInput
+              zInput
+              id="ql-task-title"
+              type="text"
+              placeholder="Kurzer, präziser Aufgabentitel…"
+              [value]="taskTitle()"
+              (input)="onTaskTitleInput($event)"
+            />
+          </z-field>
+
+          @if (workspaceLayers().length > 0) {
+            <z-field label="Ziel-Ebene (optional)" for="ql-task-layer">
+              <z-select size="sm">
+                <select
+                  id="ql-task-layer"
+                  [value]="taskTargetLayer()"
+                  (change)="onTaskLayerChange($event)"
+                >
+                  <option value="">Keine bestimmte Ebene</option>
+                  @for (layer of workspaceLayers(); track layer.id) {
+                    <option [value]="layer.id" [selected]="layer.id === taskTargetLayer()">
+                      {{ layer.name || layer.id }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          }
+
+          <z-field label="Beschreibung (optional)" for="ql-task-desc">
+            <textarea
+              zInput
+              id="ql-task-desc"
+              class="ql-textarea--compact"
+              placeholder="Akzeptanzkriterien, Kontext oder relevante Dateien…"
+              [value]="taskDescription()"
+              (input)="onTaskDescInput($event)"
+            ></textarea>
+          </z-field>
+        }
+
+        @if (errorMsg()) {
+          <div class="ql-error body-sm" role="alert">{{ errorMsg() }}</div>
+        }
+      </div>
+
+      <footer class="ql-footer">
+        <span class="ql-footer__hint caption">
+          <kbd class="ql-kbd mono-sm">{{ submitShortcutHint }}</kbd>
+          <span>Starten</span>
+          <kbd class="ql-kbd mono-sm">Esc</kbd>
+          <span>Schließen</span>
+        </span>
+
+        <div class="ql-footer__actions">
+          <button zBtn="ghost" size="sm" type="button" (click)="close()">
+            Abbrechen
+          </button>
+          @if (activeTab() === 'task') {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [disabled]="!canSubmit() || submitting()"
+              (click)="submitTask(true)"
+            >
+              <z-icon name="view_kanban" size="sm" />
+              Anlegen &amp; Board öffnen
+            </button>
+          }
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="submitting()"
+            [disabled]="!canSubmit()"
+            (click)="submit()"
+          >
+            <z-icon [name]="submitIcon()" size="sm" />
+            {{ submitLabel() }}
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+}

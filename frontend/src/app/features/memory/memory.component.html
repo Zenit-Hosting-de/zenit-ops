@@ -1,0 +1,452 @@
+<z-page-header
+  title="Langzeit-Speicher &amp; Dauerhafte Projekte"
+  [sub]="headerSub()"
+>
+  @if (state.selectedWorkspace(); as ws) {
+    <button
+      zBtn="secondary"
+      size="sm"
+      [loading]="extracting()"
+      (click)="extractFromLatestPipeline(ws.id)"
+    >
+      <z-icon name="auto_fix_high" size="sm" />
+      Aus letzter Pipeline extrahieren
+    </button>
+  }
+</z-page-header>
+
+@if (!state.selectedWorkspace()) {
+  <div class="z-stack">
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus, richte ein neues Projekt ein oder importiere unten einen gespeicherten Projekt-Blueprint.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+
+    <z-panel title="Projekt-Blueprint importieren">
+      <div class="z-stack">
+        <div class="z-cluster">
+          <input
+            #emptyFileInput
+            type="file"
+            accept=".json,application/json"
+            class="mem-hidden-file"
+            aria-label="Blueprint JSON-Datei auswählen"
+            (change)="onBlueprintFileSelected($event)"
+          />
+          <button zBtn="secondary" size="sm" type="button" (click)="emptyFileInput.click()">
+            <z-icon name="upload" size="sm" />
+            Blueprint-Datei laden (.json)
+          </button>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="importing()"
+            (click)="importBlueprint()"
+          >
+            Projekt aus Blueprint importieren
+          </button>
+        </div>
+        <z-field label="Blueprint JSON (.zenit-project.json)" for="bp-import-empty">
+          <textarea
+            zInput
+            id="bp-import-empty"
+            class="ops-editor"
+            name="importJsonEmpty"
+            [ngModel]="importJsonText()"
+            (ngModelChange)="importJsonText.set($event)"
+            placeholder='{ "schemaVersion": "1", "workspace": { "name": "..." } }'
+          ></textarea>
+        </z-field>
+      </div>
+    </z-panel>
+  </div>
+} @else {
+  @let ws = state.selectedWorkspace()!;
+  <z-tab-group ariaLabel="Langzeit-Speicher Bereiche" [(value)]="activeTab">
+    <!-- TAB 1: Long-Term Knowledge (ADRs, Conventions & Learnings) -->
+    <z-tab-panel value="ltm" label="Langzeit-Wissen (ADRs, Konventionen &amp; Learnings)">
+      <div class="z-stack mem-tab-body">
+        <z-alert status="info" title="Strukturiertes Langzeit-Gedächtnis für alle Agenten">
+          Angepinnte Einträge werden automatisch in jeden Agent- und Pipeline-Prompt injiziert,
+          damit ADRs, API-Contracts, Konventionen und bekannte Fallstricke dauerhaft erhalten bleiben.
+        </z-alert>
+
+        <z-panel title="Wissen durchsuchen &amp; filtern">
+          <div class="z-cluster" zPanelActions>
+            <z-badge status="neutral">{{ entries().length }} Einträge</z-badge>
+            <z-badge status="info">{{ pinnedCount() }} angepinnt</z-badge>
+            <button zBtn="ghost" size="sm" type="button" [loading]="loadingEntries()" (click)="loadEntries()">
+              <z-icon name="refresh" size="sm" />
+              Aktualisieren
+            </button>
+          </div>
+
+          <form class="mem-toolbar" (ngSubmit)="loadEntries()">
+            <z-field label="Volltext-Suche" for="ltm-search">
+              <input
+                zInput
+                id="ltm-search"
+                name="searchQuery"
+                [(ngModel)]="searchQuery"
+                placeholder="Nach Titel, Inhalt, Tag oder Quelle suchen..."
+              />
+            </z-field>
+
+            <z-field label="Typ filtern" for="ltm-type-filter">
+              <z-select>
+                <select
+                  id="ltm-type-filter"
+                  name="filterType"
+                  [(ngModel)]="filterType"
+                  (ngModelChange)="loadEntries()"
+                >
+                  <option value="">Alle Typen</option>
+                  @for (opt of memoryTypeOptions; track opt.value) {
+                    <option [value]="opt.value">{{ opt.label }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+
+            <div class="z-cluster">
+              <button zBtn="primary" size="sm" type="submit" [loading]="loadingEntries()">
+                <z-icon name="search" size="sm" />
+                Suchen
+              </button>
+              @if (searchQuery || filterType) {
+                <button zBtn="ghost" size="sm" type="button" (click)="clearFilters()">
+                  Zurücksetzen
+                </button>
+              }
+            </div>
+          </form>
+        </z-panel>
+
+        <div class="ops-grid-2">
+          <!-- Memory Entries List -->
+          <z-panel [title]="'Gespeicherte Einträge (' + entries().length + ')'">
+            @if (entries().length === 0) {
+              <z-empty-state title="Noch keine Wissens-Einträge gefunden">
+                Erfasse rechts neue ADRs, Konventionen oder Gotchas — oder extrahiere Learnings direkt aus der letzten Pipeline.
+              </z-empty-state>
+            } @else {
+              <div class="mem-list">
+                @for (entry of entries(); track entry.id) {
+                  <article class="mem-card" [class.mem-card--pinned]="entry.pinned">
+                    <div class="mem-card__head">
+                      <div class="z-stack mem-card__meta">
+                        <div class="z-cluster">
+                          <z-badge [status]="typeBadgeStatus(entry.type)">
+                            {{ typeLabel(entry.type) }}
+                          </z-badge>
+                          @if (entry.pinned) {
+                            <z-badge status="success" [dot]="true">Angepinnt</z-badge>
+                          }
+                          <span class="title-sm">{{ entry.title }}</span>
+                        </div>
+                        <div class="z-cluster caption z-subtle">
+                          @if (entry.source) {
+                            <span class="z-mono">Quelle: {{ entry.source }}</span>
+                          }
+                          <span>Aktualisiert: {{ formatDate(entry.updatedAt || entry.createdAt) }}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    @if (entry.type === 'snippet') {
+                      <pre class="ops-code-box mono-sm">{{ entry.content }}</pre>
+                    } @else {
+                      <p class="body-sm mem-card__content">{{ entry.content }}</p>
+                    }
+
+                    <div class="mem-card__foot">
+                      <div class="z-cluster">
+                        @for (tag of entry.tags; track tag) {
+                          <z-badge status="neutral">{{ tag }}</z-badge>
+                        }
+                      </div>
+                      <div class="z-cluster">
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [loading]="busyEntryId() === entry.id"
+                          [attr.aria-label]="(entry.pinned ? 'Lösen' : 'Anpinnen') + ': ' + entry.title"
+                          (click)="togglePin(entry)"
+                        >
+                          <z-icon name="push_pin" size="sm" />
+                          {{ entry.pinned ? 'Lösen' : 'Anpinnen' }}
+                        </button>
+                        <button
+                          zBtn="ghost"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="'Bearbeiten: ' + entry.title"
+                          (click)="startEdit(entry)"
+                        >
+                          <z-icon name="edit" size="sm" />
+                          Bearbeiten
+                        </button>
+                        <button
+                          zBtn="danger"
+                          size="sm"
+                          type="button"
+                          [loading]="busyEntryId() === entry.id"
+                          [attr.aria-label]="'Löschen: ' + entry.title"
+                          (click)="deleteEntry(entry)"
+                        >
+                          <z-icon name="delete" size="sm" />
+                          Löschen
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                }
+              </div>
+            }
+          </z-panel>
+
+          <!-- Add / Edit Entry Form -->
+          <z-panel [title]="editingEntryId() ? 'Eintrag bearbeiten' : 'Neuen Wissens-Eintrag anlegen'">
+            @if (editingEntryId()) {
+              <button zBtn="ghost" size="sm" zPanelActions type="button" (click)="resetEntryForm()">
+                Abbrechen
+              </button>
+            }
+
+            <form class="z-stack" (ngSubmit)="saveEntry()" (keydown)="onEntryFormKeydown($event)">
+              <z-field label="Typ" for="ltm-form-type">
+                <z-select>
+                  <select id="ltm-form-type" name="entryType" [(ngModel)]="formType">
+                    @for (opt of memoryTypeOptions; track opt.value) {
+                      <option [value]="opt.value">{{ opt.label }}</option>
+                    }
+                  </select>
+                </z-select>
+              </z-field>
+
+              <z-field label="Titel" for="ltm-form-title">
+                <input
+                  zInput
+                  id="ltm-form-title"
+                  name="entryTitle"
+                  [(ngModel)]="formTitle"
+                  placeholder="z. B. Auth-Tokens nur per HttpOnly-Cookie"
+                />
+              </z-field>
+
+              <z-field label="Inhalt / Details" for="ltm-form-content" hint="Strg+S / Cmd+S oder Strg+Enter zum Speichern">
+                <textarea
+                  zInput
+                  id="ltm-form-content"
+                  name="entryContent"
+                  rows="6"
+                  [(ngModel)]="formContent"
+                  placeholder="Beschreibe Entscheidung, Begründung, Contract oder Workaround klar und prägnant..."
+                ></textarea>
+              </z-field>
+
+              <z-field label="Tags (kommagetrennt)" for="ltm-form-tags">
+                <input
+                  zInput
+                  id="ltm-form-tags"
+                  name="entryTags"
+                  [(ngModel)]="formTagsText"
+                  placeholder="backend, security, api"
+                />
+              </z-field>
+
+              <div class="z-cluster">
+                <z-toggle
+                  [(checked)]="formPinned"
+                  ariaLabel="Immer im Prompt anpinnen (pinned)"
+                />
+                <span class="body-sm">Immer im Prompt anpinnen (<code>pinned</code>)</span>
+              </div>
+
+              <div class="z-cluster">
+                <button zBtn="primary" type="submit" [loading]="savingEntry()" title="Speichern (Strg+S / Strg+Enter)">
+                  <z-icon [name]="editingEntryId() ? 'save' : 'add'" size="sm" />
+                  {{ editingEntryId() ? 'Änderungen speichern' : 'Eintrag anlegen' }}
+                </button>
+                @if (editingEntryId()) {
+                  <button zBtn="ghost" type="button" (click)="resetEntryForm()">
+                    Verwerfen
+                  </button>
+                }
+              </div>
+            </form>
+          </z-panel>
+        </div>
+      </div>
+    </z-tab-panel>
+
+    <!-- TAB 2: Durable Project Meta & Blueprints -->
+    <z-tab-panel value="blueprints" label="Projekt dauerhaft sichern &amp; Blueprints">
+      <div class="z-stack mem-tab-body">
+        <div class="ops-grid-equal">
+          <!-- Durable Project Metadata -->
+          <z-panel [title]="'Projekt-Metadaten — ' + ws.name">
+            <form class="z-stack" (ngSubmit)="saveProjectMeta()" (keydown)="onMetaFormKeydown($event)">
+              <z-field label="Beschreibung" for="meta-desc">
+                <textarea
+                  zInput
+                  id="meta-desc"
+                  name="metaDescription"
+                  rows="3"
+                  [(ngModel)]="metaDescription"
+                  placeholder="Kurzbeschreibung des Projekts, Zweck und wichtigste Architektur-Notizen..."
+                ></textarea>
+              </z-field>
+
+              <div class="ops-form-row">
+                <z-field label="Gruppe" for="meta-group">
+                  <input
+                    zInput
+                    id="meta-group"
+                    name="metaGroup"
+                    [(ngModel)]="metaGroup"
+                    placeholder="z. B. Core, Kunden, Infra"
+                  />
+                </z-field>
+
+                <z-field label="Tags (kommagetrennt)" for="meta-tags">
+                  <input
+                    zInput
+                    id="meta-tags"
+                    name="metaTags"
+                    [(ngModel)]="metaTagsText"
+                    placeholder="go, angular, multi-repo"
+                  />
+                </z-field>
+              </div>
+
+              <div class="z-cluster">
+                <z-toggle
+                  [(checked)]="metaPinned"
+                  ariaLabel="Projekt dauerhaft oben anpinnen"
+                />
+                <span class="body-sm">Projekt dauerhaft oben anpinnen</span>
+              </div>
+
+              <div>
+                <button zBtn="primary" size="sm" type="submit" [loading]="savingMeta()" title="Speichern (Strg+S / Cmd+S)">
+                  <z-icon name="save" size="sm" />
+                  Projekt-Metadaten speichern
+                </button>
+              </div>
+            </form>
+          </z-panel>
+
+          <!-- 1-Click Blueprint Export -->
+          <z-panel title="1-Klick Blueprint exportieren">
+            <div class="z-stack">
+              <p class="body-sm z-muted mem-copy">
+                Exportiert das komplette Projekt inklusive Multi-Repo-Layern, Policies, Metadaten
+                und allem Langzeit-Wissen als portierbare
+                <span class="z-mono">.zenit-project.json</span>-Datei.
+              </p>
+
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="exporting()"
+                  (click)="exportBlueprint(true)"
+                >
+                  <z-icon name="download" size="sm" />
+                  1-Klick Blueprint exportieren
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="exporting()"
+                  (click)="exportBlueprint(false)"
+                >
+                  JSON-Vorschau laden
+                </button>
+                @if (exportedBlueprintJson()) {
+                  <button zBtn="ghost" size="sm" type="button" (click)="copyBlueprintJson()">
+                    <z-icon name="content_copy" size="sm" />
+                    Kopieren
+                  </button>
+                }
+              </div>
+
+              @if (exportedBlueprintJson()) {
+                <pre class="ops-code-box mono-sm">{{ exportedBlueprintJson() }}</pre>
+              } @else {
+                <p class="caption z-subtle mem-copy">
+                  Klicke auf „1-Klick Blueprint exportieren“, um die Datei herunterzuladen und das JSON hier als Vorschau anzuzeigen.
+                </p>
+              }
+            </div>
+          </z-panel>
+        </div>
+
+        <!-- Blueprint Import -->
+        <z-panel title="Projekt-Blueprint importieren">
+          <div class="z-cluster" zPanelActions>
+            <input
+              #blueprintFileInput
+              type="file"
+              accept=".json,application/json"
+              class="mem-hidden-file"
+              aria-label="Blueprint JSON-Datei auswählen"
+              (change)="onBlueprintFileSelected($event)"
+            />
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="blueprintFileInput.click()"
+            >
+              <z-icon name="upload" size="sm" />
+              .json-Datei wählen
+            </button>
+          </div>
+
+          <div class="z-stack">
+            <p class="body-sm z-muted mem-copy">
+              Füge das JSON einer <span class="z-mono">.zenit-project.json</span>-Datei ein oder lade sie oben hoch,
+              um ein Multi-Repo-Projekt samt aller Layer, Policies und Langzeit-Wissen mit 1 Klick wiederherzustellen.
+            </p>
+
+            <z-field label="Blueprint JSON" for="bp-import-json">
+              <textarea
+                zInput
+                id="bp-import-json"
+                class="ops-editor"
+                name="importJsonText"
+                [ngModel]="importJsonText()"
+                (ngModelChange)="importJsonText.set($event)"
+                placeholder='{ "schemaVersion": "1", "workspace": { "name": "Mein Projekt", "layers": [] }, "memoryEntries": [] }'
+              ></textarea>
+            </z-field>
+
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="importing()"
+                (click)="importBlueprint()"
+              >
+                <z-icon name="upload" size="sm" />
+                Projekt-Blueprint importieren
+              </button>
+              @if (importJsonText().trim()) {
+                <button zBtn="ghost" size="sm" type="button" (click)="importJsonText.set('')">
+                  Feld leeren
+                </button>
+              }
+            </div>
+          </div>
+        </z-panel>
+      </div>
+    </z-tab-panel>
+  </z-tab-group>
+}

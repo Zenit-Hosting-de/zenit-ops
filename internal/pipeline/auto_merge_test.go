@@ -666,8 +666,8 @@ func TestComputeRunDurationSec_ResumedRunUsesActiveLayerRuntime(t *testing.T) {
 
 	t.Run("zero layer runtime falls back to wall-clock", func(t *testing.T) {
 		run := &PipelineRun{
-			Status:     RunRunning,
-			CreatedAt:  now.Add(-15 * time.Second),
+			Status:    RunRunning,
+			CreatedAt: now.Add(-15 * time.Second),
 			Layers: map[string]*LayerExecution{
 				"backend": {LayerID: "backend", Status: StateQueued, RuntimeSec: 0},
 			},

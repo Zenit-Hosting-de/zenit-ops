@@ -1,0 +1,338 @@
+<div class="z-stack">
+  @if (solutionGroups().length > 0) {
+    <z-panel title="1-Klick-Express-Setup: Erkannte Multi-Repo-Ordner">
+      <span class="caption z-muted" zPanelActions>
+        Automatisch nach gemeinsamen Elternordnern gruppiert
+      </span>
+      <div class="wiz-express-grid">
+        @for (grp of solutionGroups(); track grp.parentPath) {
+          <article class="wiz-express-card">
+            <div class="z-stack wiz-stack-tight">
+              <div class="ops-pipe-node__head">
+                <div class="z-cluster">
+                  <span class="title-sm">{{ grp.name }}</span>
+                  <z-badge status="info">{{ grp.repos.length }} Repos</z-badge>
+                </div>
+                @if (grp.alreadyRegistered) {
+                  <z-badge status="success">Bereits aktiv</z-badge>
+                } @else {
+                  <z-badge status="warning">Steuerer-Hub bereit</z-badge>
+                }
+              </div>
+              <span class="caption z-mono z-subtle">{{ grp.parentPath }}</span>
+              <div class="z-cluster">
+                @for (r of grp.repos; track r.path) {
+                  <z-badge status="neutral">
+                    {{ r.name }} · {{ r.suggestedRole || 'repo' }}
+                  </z-badge>
+                }
+              </div>
+            </div>
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="submitting()"
+                [attr.aria-label]="'Sofort einrichten (Steuerer-Hub): ' + grp.name"
+                (click)="quickSetupGroup.emit(grp)"
+              >
+                <z-icon name="bolt" size="sm" />
+                Sofort einrichten (Steuerer-Hub)
+              </button>
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [disabled]="submitting()"
+                [attr.aria-label]="'Anpassen: ' + grp.name"
+                (click)="loadGroupIntoWizard.emit(grp)"
+              >
+                Anpassen
+              </button>
+            </div>
+          </article>
+        }
+      </div>
+    </z-panel>
+  }
+
+  <div class="z-cluster">
+    <z-segment
+      [options]="modeOptions()"
+      [value]="wizardMode()"
+      (valueChange)="wizardModeChange.emit($event)"
+      ariaLabel="Projekt-Modus wählen"
+    />
+    <span class="caption z-muted">
+      @if (wizardMode() === 'solution') {
+        Multi-Repo mit zentralem Read-Only-Steuerer (Hub-and-Spoke) oder direkter Kette.
+      } @else {
+        Einzelnes Git-Repository in wenigen Sekunden startklar machen.
+      }
+    </span>
+  </div>
+
+  @if (workspaces().length > 0) {
+    <z-panel title="Schnellstart: Session für bestehendes Projekt">
+      <div class="ops-repo-grid">
+        @for (ws of workspaces(); track ws.id) {
+          <button
+            type="button"
+            class="ops-repo-card"
+            (click)="pickExistingWorkspace.emit(ws.id)"
+          >
+            <div class="ops-pipe-node__head">
+              <span class="title-sm">{{ ws.name }}</span>
+              @if ((ws.layers?.length ?? 0) > 1) {
+                <z-badge status="info">{{ ws.layers!.length }} Ebenen</z-badge>
+              } @else {
+                <z-badge status="neutral">Bereits eingerichtet</z-badge>
+              }
+            </div>
+            <span class="caption z-mono z-subtle">{{ ws.path }}</span>
+          </button>
+        }
+      </div>
+    </z-panel>
+  }
+
+  @if (wizardMode() === 'solution' && solutionRepos().length > 0) {
+    <z-panel [title]="'Ausgewählte Repos für dieses Projekt (' + solutionRepos().length + ')'">
+      <div class="z-cluster" zPanelActions>
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="submitting()"
+          (click)="expressFinishCart.emit()"
+        >
+          <z-icon name="bolt" size="sm" />
+          Sofort als Steuerer-Hub einrichten
+        </button>
+        <button zBtn="secondary" size="sm" type="button" (click)="proceedToIntegration.emit()">
+          Topologie &amp; Optionen anpassen
+          <z-icon name="arrow_forward" size="sm" />
+        </button>
+      </div>
+      <div class="ops-check-list">
+        @for (repo of solutionRepos(); track repo.path; let idx = $index) {
+          <div class="ops-check-row">
+            <div class="z-stack wiz-repo-meta">
+              <div class="z-cluster">
+                <span class="title-sm">{{ repo.name }}</span>
+                <span class="caption z-mono z-subtle">{{ repo.path }}</span>
+              </div>
+            </div>
+
+            <div class="z-cluster">
+              <z-select size="sm">
+                <select
+                  [id]="'wiz-repo-role-' + idx"
+                  [name]="'repoRole-' + idx"
+                  [attr.name]="'repoRole-' + idx"
+                  [attr.aria-label]="'Rolle für ' + repo.name"
+                  [ngModel]="repo.role"
+                  (ngModelChange)="onRoleChange(idx, $event)"
+                >
+                  <option value="backend">Backend (API / Control Plane)</option>
+                  <option value="frontend">Frontend (Web-App)</option>
+                  <option value="daemon">Daemon (Service / Node-Agent)</option>
+                  <option value="worker">Worker (Background / Queue)</option>
+                  <option value="ui-lib">UI-Library (ui-lib, Freigabe)</option>
+                  <option value="service">Service / Infra</option>
+                </select>
+              </z-select>
+
+              <z-select size="sm">
+                <select
+                  [id]="'wiz-repo-provider-' + idx"
+                  [name]="'repoProvider-' + idx"
+                  [attr.name]="'repoProvider-' + idx"
+                  [attr.aria-label]="'Agent-Provider für ' + repo.name"
+                  [ngModel]="repo.provider"
+                  (ngModelChange)="onProviderChange(idx, $event)"
+                >
+                  @for (p of providers(); track p.id) {
+                    <option [value]="p.id">{{ p.name }}</option>
+                  }
+                </select>
+              </z-select>
+
+              <button
+                zBtn="danger"
+                size="sm"
+                type="button"
+                [attr.aria-label]="'Entfernen: ' + repo.name"
+                (click)="removeRepo.emit(idx)"
+              >
+                Entfernen
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+    </z-panel>
+  }
+
+  <z-panel title="Ordner-Browser (Pfad einfügen oder Unterordner öffnen)">
+    <div class="z-cluster" zPanelActions>
+      @if (browseResult()?.parentPath; as parentPath) {
+        <button zBtn="secondary" size="sm" type="button" (click)="browsePath.emit(parentPath)">
+          <z-icon name="arrow_upward" size="sm" />
+          Ebene hoch
+        </button>
+      }
+      @if (wizardMode() === 'solution' && browsedGitRepos().length >= 2) {
+        <button zBtn="primary" size="sm" type="button" (click)="addAllBrowsedRepos.emit()">
+          <z-icon name="playlist_add_check" size="sm" />
+          + Alle {{ browsedGitRepos().length }} Git-Repos hier übernehmen
+        </button>
+      }
+      @if (browseResult()?.current; as curr) {
+        <button zBtn="secondary" size="sm" type="button" (click)="pickDirEntry.emit(curr)">
+          {{ wizardMode() === 'solution' ? '+ Diesen Ordner hinzufügen' : 'Diesen Ordner wählen' }}
+        </button>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="ops-inline-input">
+        <label class="z-visually-hidden" for="wiz-manual-path">Ordnerpfad</label>
+        <input
+          zInput
+          id="wiz-manual-path"
+          [mono]="true"
+          [ngModel]="manualPath()"
+          (ngModelChange)="manualPathChange.emit($event)"
+          name="manualPath"
+          placeholder="Pfad einfügen (z. B. /path/to/workspace) und Enter drücken..."
+          (keyup.enter)="browsePath.emit(manualPath())"
+        />
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          aria-label="Öffnen: eingegebenen Ordnerpfad"
+          (click)="browsePath.emit(manualPath())"
+        >
+          Öffnen
+        </button>
+      </div>
+
+      @if (browseResult(); as br) {
+        <div class="caption z-mono z-muted">Aktuell: {{ br.currentPath }}</div>
+        <div class="ops-repo-grid">
+          @for (dir of br.directories; track dir.path) {
+            <div class="ops-repo-card" [class.ops-repo-card--selected]="checkPathSelected(dir.path)">
+              <div class="ops-pipe-node__head">
+                <span class="title-sm">{{ dir.name }}</span>
+                <div class="z-cluster">
+                  @if (dir.isGitRepo) {
+                    <z-badge status="success">Git</z-badge>
+                  }
+                  @if (dir.isGitRepo && dir.suggestedRole) {
+                    <z-badge status="info">{{ dir.suggestedRole }}</z-badge>
+                  }
+                </div>
+              </div>
+              <div class="z-cluster">
+                @for (tech of dir.techStack; track tech) {
+                  <z-badge status="neutral">{{ tech }}</z-badge>
+                }
+              </div>
+              <div class="z-cluster">
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="'Öffnen: ' + dir.name"
+                  (click)="browsePath.emit(dir.path)"
+                >
+                  Öffnen
+                </button>
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="
+                    (checkPathSelected(dir.path)
+                      ? 'Entfernen'
+                      : wizardMode() === 'solution'
+                        ? '+ Hinzufügen'
+                        : 'Auswählen') +
+                    ': ' +
+                    dir.name
+                  "
+                  (click)="pickDirEntry.emit(dir)"
+                >
+                  {{
+                    checkPathSelected(dir.path)
+                      ? 'Entfernen'
+                      : wizardMode() === 'solution'
+                        ? '+ Hinzufügen'
+                        : 'Auswählen'
+                  }}
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </z-panel>
+
+  <z-panel [title]="'Alle gefundenen Git-Repositories (' + filteredScannedRepos().length + ')'">
+    <div class="z-cluster" zPanelActions>
+      <label class="z-visually-hidden" for="wiz-repo-filter">Repositories filtern</label>
+      <input
+        zInput
+        id="wiz-repo-filter"
+        size="sm"
+        name="repoFilter"
+        [ngModel]="repoFilter()"
+        (ngModelChange)="repoFilterChange.emit($event)"
+        placeholder="Filtern nach Name, Pfad oder Rolle..."
+      />
+    </div>
+
+    @if (filteredScannedRepos().length === 0) {
+      <p class="body-sm z-muted wiz-empty-copy">
+        {{
+          scanningRepos()
+            ? 'Durchsuche lokale Projekt-Ordner…'
+            : 'Keine passenden Git-Repos gefunden — nutze einfach den Ordner-Browser oben.'
+        }}
+      </p>
+    } @else {
+      <div class="ops-repo-grid">
+        @for (repo of filteredScannedRepos(); track repo.path) {
+          <button
+            type="button"
+            class="ops-repo-card"
+            [class.ops-repo-card--selected]="checkPathSelected(repo.path)"
+            [attr.aria-pressed]="wizardMode() === 'solution' ? checkPathSelected(repo.path) : null"
+            (click)="pickDirEntry.emit(repo)"
+          >
+            <div class="ops-pipe-node__head">
+              <span class="title-sm">{{ repo.name }}</span>
+              @if (checkPathSelected(repo.path)) {
+                <z-badge status="success" [dot]="true">Ausgewählt</z-badge>
+              } @else if (repo.suggestedRole) {
+                <z-badge status="info">{{ repo.suggestedRole }}</z-badge>
+              } @else {
+                <z-badge status="neutral">Git-Repo</z-badge>
+              }
+            </div>
+            <span class="caption z-mono z-subtle">{{ repo.path }}</span>
+            <div class="z-cluster">
+              @for (tech of repo.techStack; track tech) {
+                <z-badge status="neutral">{{ tech }}</z-badge>
+              }
+            </div>
+          </button>
+        }
+      </div>
+    }
+  </z-panel>
+</div>

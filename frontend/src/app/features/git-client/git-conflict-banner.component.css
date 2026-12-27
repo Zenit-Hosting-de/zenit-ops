@@ -1,0 +1,135 @@
+.gcb-banner {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--danger-subtle);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--danger);
+  border-radius: var(--radius-md);
+}
+
+.gcb-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.gcb-list {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.gcb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.gcb-row--editing {
+  border-color: var(--accent);
+  background: var(--accent-subtle);
+}
+
+.gcb-path {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--text);
+  font-family: var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+  word-break: break-all;
+}
+
+.gcb-path:hover {
+  text-decoration: underline;
+}
+
+.gcb-editor {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-md);
+}
+
+.gcb-editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gcb-loading-note {
+  margin: 0;
+}
+
+.gcb-three-way {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 960px) {
+  .gcb-three-way {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.gcb-pane {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.gcb-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gcb-pane-pre {
+  margin: 0;
+  padding: var(--space-2);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  max-height: calc(var(--space-9) * 4);
+  overflow: auto;
+  white-space: pre;
+  color: var(--text);
+}
+
+.gcb-resolved-wrap {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.gcb-resolved-textarea {
+  width: 100%;
+  min-height: calc(var(--space-9) * 4.5);
+  resize: vertical;
+  font-family: var(--font-mono);
+  white-space: pre;
+}

@@ -252,9 +252,19 @@ func (r *Runner) notifyJobLifecycle(job Job) {
 }
 
 func makeLaneKey(workspaceID, workDir string) string {
-	clean := filepath.Clean(strings.TrimSpace(workDir))
+	trimmed := strings.TrimSpace(workDir)
+	if trimmed == "" {
+		return workspaceID
+	}
+	clean := filepath.Clean(trimmed)
 	if clean == "" || clean == "." {
 		return workspaceID
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = filepath.Clean(resolved)
+		if clean == "" || clean == "." {
+			return workspaceID
+		}
 	}
 	return workspaceID + "::" + clean
 }
@@ -865,7 +875,7 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 		Data:         map[string]any{"jobId": job.ID, "mode": job.Mode, "subagent": job.Subagent, "access": job.Access},
 	})
 
-	var outputBuf strings.Builder
+	outputBuf := newBoundedTailBuffer(maxJobOutputBufferBytes)
 	recordedExactUsage := false
 	usageMeta := telemetry.UsageMeta{
 		Model:         job.Model,
@@ -953,8 +963,17 @@ func (r *Runner) executeJob(ctx context.Context, job Job) (res jobExecResult) {
 	res.output = gitops.TruncateUTF8Tail(strings.TrimSpace(outputBuf.String()), 32*1024)
 
 	// Character-based fallback if provider emitted no structured usage figures
-	if !recordedExactUsage && (len(job.Prompt) > 0 || outputBuf.Len() > 0) {
-		fallback := telemetry.EstimateFallbackWithMeta(job.WorkspaceID, job.Provider, job.Prompt, outputBuf.String(), usageMeta)
+	if !recordedExactUsage && (len(job.Prompt) > 0 || outputBuf.TotalBytes() > 0) {
+		fallback := telemetry.EstimateFallbackWithMeta(job.WorkspaceID, job.Provider, job.Prompt, "", usageMeta)
+		if outTotal := outputBuf.TotalBytes(); outTotal > 0 {
+			outTokens := outTotal / 4
+			if outTotal%4 != 0 {
+				outTokens++
+			}
+			fallback.OutputTokens = outTokens
+			fallback.TotalTokens = fallback.InputTokens + outTokens
+			fallback.CostUSD = telemetry.EstimateCostUSDForModel(fallback.Provider, fallback.Model, fallback.InputTokens, fallback.OutputTokens, fallback.CacheReadTokens, fallback.CacheWriteTokens)
+		}
 		rec := r.tracker.Record(fallback)
 		res.totalTokens += rec.TotalTokens
 		res.costUSD += rec.CostUSD
@@ -1237,9 +1256,13 @@ func snapshotGitDirtyFiles(dir string) map[string]string {
 }
 
 func isEphemeralReadOnlyPath(raw string) bool {
-	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(raw)))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	p := strings.ToLower(filepath.ToSlash(filepath.Clean(trimmed)))
 	p = strings.TrimPrefix(p, "./")
-	if p == "" {
+	if p == "" || p == "." {
 		return true
 	}
 	base := filepath.Base(p)
@@ -1253,8 +1276,8 @@ func isEphemeralReadOnlyPath(raw string) bool {
 		}
 	}
 	for _, prefix := range []string{
-		".zenit-graph/", ".agent/", ".claude/", ".cursor/", ".angular/", ".cache/",
-		"state/", "logs/", "bin/", "obj/", "dist/", "coverage/", "testresults/", "node_modules/",
+		".zenit-graph/", ".angular/", ".cache/",
+		"state/", "logs/", "coverage/", "testresults/",
 	} {
 		if strings.HasPrefix(p, prefix) || strings.Contains(p, "/"+prefix) {
 			return true
@@ -1300,8 +1323,83 @@ func buildSPOCPrompt(policy config.PolicyConfig, mode, userPrompt string) string
 	}
 }
 
+const maxJobOutputBufferBytes = 64 * 1024
+
+// boundedTailBuffer retains at most max bytes from the tail of a stream while
+// counting total bytes written for token-estimation fallback.
+type boundedTailBuffer struct {
+	max   int
+	buf   []byte
+	total int64
+}
+
+func newBoundedTailBuffer(maxBytes int) *boundedTailBuffer {
+	if maxBytes <= 0 {
+		maxBytes = maxJobOutputBufferBytes
+	}
+	return &boundedTailBuffer{max: maxBytes}
+}
+
+func (b *boundedTailBuffer) WriteString(s string) {
+	if len(s) == 0 {
+		return
+	}
+	b.total += int64(len(s))
+	if b.max <= 0 {
+		return
+	}
+	if len(s) >= b.max {
+		if cap(b.buf) < b.max {
+			b.buf = make([]byte, b.max)
+		} else {
+			b.buf = b.buf[:b.max]
+		}
+		copy(b.buf, s[len(s)-b.max:])
+		return
+	}
+	if overflow := len(b.buf) + len(s) - b.max; overflow > 0 {
+		copy(b.buf, b.buf[overflow:])
+		b.buf = b.buf[:len(b.buf)-overflow]
+	}
+	if len(b.buf)+len(s) > cap(b.buf) {
+		nextCap := cap(b.buf) * 2
+		if nextCap < len(b.buf)+len(s) {
+			nextCap = len(b.buf) + len(s)
+		}
+		if nextCap > b.max {
+			nextCap = b.max
+		}
+		nb := make([]byte, len(b.buf), nextCap)
+		copy(nb, b.buf)
+		b.buf = nb
+	}
+	b.buf = append(b.buf, s...)
+}
+
+func (b *boundedTailBuffer) WriteByte(c byte) error {
+	b.total++
+	if b.max <= 0 {
+		return nil
+	}
+	if len(b.buf) >= b.max {
+		copy(b.buf, b.buf[1:])
+		b.buf[len(b.buf)-1] = c
+		return nil
+	}
+	b.buf = append(b.buf, c)
+	return nil
+}
+
+func (b *boundedTailBuffer) String() string {
+	return string(b.buf)
+}
+
+func (b *boundedTailBuffer) TotalBytes() int64 {
+	return b.total
+}
+
 func newJobID() string {
-	var b [4]byte
+	var b [8]byte
 	_, _ = rand.Read(b[:])
 	return "job-" + hex.EncodeToString(b[:])
 }

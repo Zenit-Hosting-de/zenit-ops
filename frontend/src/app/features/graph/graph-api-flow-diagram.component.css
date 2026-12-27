@@ -1,0 +1,174 @@
+.gac-flow-viewport {
+  width: 100%;
+  overflow: auto;
+  max-height: 620px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.gac-flow-viewport:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.gac-flow-svg {
+  display: block;
+  width: 100%;
+  min-width: 860px;
+  height: auto;
+  user-select: none;
+}
+
+.gac-flow-edge {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-opacity: 0.45;
+  transition: stroke-opacity 90ms ease, stroke-width 90ms ease;
+  pointer-events: stroke;
+}
+
+.gac-flow-edge--active {
+  stroke-width: 2.6;
+  stroke-opacity: 0.98;
+}
+
+.gac-flow-edge--dimmed {
+  stroke-opacity: 0.08;
+}
+
+.gac-flow-node {
+  cursor: pointer;
+  transition: opacity 90ms ease;
+}
+
+.gac-flow-node--dimmed {
+  opacity: 0.24;
+}
+
+.gac-flow-node:focus:not(:focus-visible),
+.gac-flow-node:focus-visible {
+  outline: none;
+}
+
+.gac-flow-node:focus-visible .gac-flow-card {
+  stroke: var(--focus);
+  stroke-width: 2.5;
+}
+
+.gac-flow-card {
+  fill: var(--surface);
+  stroke: var(--border);
+  stroke-width: 1.1;
+  transition: stroke 90ms ease, stroke-width 90ms ease, fill 90ms ease;
+}
+
+.gac-flow-node:hover .gac-flow-card {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+}
+
+.gac-flow-node--active .gac-flow-card {
+  stroke: var(--accent);
+  stroke-width: 2;
+  fill: var(--surface-raised);
+}
+
+.gac-flow-node--selected .gac-flow-card {
+  stroke: var(--accent);
+  stroke-width: 2.3;
+  fill: var(--accent-subtle);
+}
+
+.gac-flow-node--problem .gac-flow-card {
+  stroke: var(--danger);
+}
+
+.gac-flow-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
+}
+
+.gac-legend-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
+
+.gac-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.gac-pill__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  flex-shrink: 0;
+}
+
+.gac-pill__dot--danger {
+  background: var(--danger);
+}
+
+.gac-pill__dot--warning {
+  background: var(--warning);
+}
+
+.gac-pill__dot--success {
+  background: var(--success);
+}
+
+.gac-pill__dot--neutral {
+  background: var(--text-subtle);
+}
+
+.gac-verb-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 54px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 11px;
+  letter-spacing: 0.03em;
+  color: var(--bg);
+}
+
+.gac-verb-pill--get {
+  background: var(--info);
+}
+
+.gac-verb-pill--post {
+  background: var(--success);
+}
+
+.gac-verb-pill--put,
+.gac-verb-pill--patch {
+  background: var(--warning);
+}
+
+.gac-verb-pill--delete {
+  background: var(--danger);
+}
+
+.gac-verb-pill--other {
+  background: var(--text-subtle);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gac-flow-edge,
+  .gac-flow-node,
+  .gac-flow-card {
+    transition: none;
+  }
+}

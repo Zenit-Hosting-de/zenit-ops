@@ -1,0 +1,103 @@
+<z-panel title="Release Preflight &amp; KI-Planung">
+  <div class="z-cluster" zPanelActions>
+    @if (preflightResult(); as pf) {
+      @let score = pf.readinessScore ?? pf.score;
+      @if (score !== undefined) {
+        <z-badge
+          [status]="score >= 80 ? 'success' : score >= 50 ? 'warning' : 'danger'"
+          [dot]="true"
+        >
+          Readiness: {{ score }}%
+        </z-badge>
+      }
+      @if (pf.verdict) {
+        <z-badge [status]="preflightVerdictStatus(pf.verdict)">
+          {{ pf.verdict }}
+        </z-badge>
+      }
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="runningPreflight()"
+      (click)="runPreflight.emit()"
+    >
+      <z-icon name="verified" size="sm" />
+      Preflight prüfen
+    </button>
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="launchingAIPlan()"
+      (click)="launchAIPlan.emit()"
+    >
+      <z-icon name="smart_toy" size="sm" />
+      KI-Release-Planer starten
+    </button>
+  </div>
+
+  <div class="rel-section">
+    @if (preflightError()) {
+      <z-alert status="danger" role="alert" title="Preflight-Prüfung fehlgeschlagen" icon="error">
+        {{ preflightError() }}
+      </z-alert>
+    }
+
+    @if (aiPlanResult(); as aiPlan) {
+      <z-alert status="success" role="status" title="KI-Release-Planer gestartet" icon="smart_toy">
+        {{
+          aiPlan.message ||
+            'Release-Planungs-Job ' +
+              (aiPlan.job?.id || aiPlan.jobId || '') +
+              ' wurde in Mission Control eingereiht.'
+        }}
+      </z-alert>
+    }
+
+    @if (preflightResult(); as pf) {
+      @if (pf.summary) {
+        <p class="body-sm z-muted rel-note">{{ pf.summary }}</p>
+      }
+
+      @if (pf.checks && pf.checks.length > 0) {
+        <div class="rel-preflight-grid">
+          @for (chk of pf.checks; track chk.id || chk.name) {
+            <div
+              class="rel-preflight-item"
+              [class.rel-preflight-item--pass]="chk.status === 'pass' || chk.status === 'ok'"
+              [class.rel-preflight-item--warn]="chk.status === 'warn' || chk.status === 'warning'"
+              [class.rel-preflight-item--fail]="chk.status === 'fail' || chk.status === 'error'"
+            >
+              <div class="rel-preflight-head">
+                <span class="title-sm">{{ chk.name }}</span>
+                <z-badge [status]="preflightCheckStatus(chk)">
+                  {{ chk.status }}
+                </z-badge>
+              </div>
+              @if (chk.message || chk.detail) {
+                <span class="caption z-muted">{{ chk.message || chk.detail }}</span>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      @if ((pf.mergedPRs?.length ?? 0) > 0 || (pf.completedTasks?.length ?? 0) > 0) {
+        <div class="z-cluster">
+          @if (pf.mergedPRs && pf.mergedPRs.length > 0) {
+            <z-badge status="info">{{ pf.mergedPRs.length }} gemergte PRs / MRs enthalten</z-badge>
+          }
+          @if (pf.completedTasks && pf.completedTasks.length > 0) {
+            <z-badge status="success">{{ pf.completedTasks.length }} abgeschlossene Tasks</z-badge>
+          }
+        </div>
+      }
+    } @else if (!preflightError()) {
+      <p class="body-sm z-muted rel-note">
+        Prüfe Arbeitsbaum, Checkliste, Security-Scan, CI-Status und offene Commits vor dem Release oder starte den KI-Release-Planer.
+      </p>
+    }
+  </div>
+</z-panel>

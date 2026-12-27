@@ -372,7 +372,7 @@
               </div>
               <div class="z-stack">
                 @if (isVerifierChangesRequested(run)) {
-                  <z-alert status="danger" title="Verifier-Gate meldet CHANGES_REQUESTED — Pipeline pausiert zur Nachbesserung">
+                  <z-alert status="danger" role="alert" title="Verifier-Gate meldet CHANGES_REQUESTED — Pipeline pausiert zur Nachbesserung">
                     Bitte prüfe die untenstehenden Verifier-Findings und starte die betroffene Ebene nach Behebung bzw. mit Anweisung neu.
                   </z-alert>
                 }

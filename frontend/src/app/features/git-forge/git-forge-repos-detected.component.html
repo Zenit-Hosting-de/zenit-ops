@@ -1,0 +1,117 @@
+<z-panel title="Workspace &amp; Layer Auto-Detection">
+  <div class="z-cluster" zPanelActions>
+    @if (workspaceId(); as wsId) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="detectingWorkspace()"
+        (click)="redetect.emit(wsId)"
+      >
+        <z-icon name="radar" size="sm" />
+        Remotes neu erkennen
+      </button>
+    }
+  </div>
+
+  @if (!workspaceId()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle links einen Workspace aus, um Git-Remotes aller Ebenen automatisch zu erkennen.
+      <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspaces verwalten</a>
+    </z-empty-state>
+  } @else if (detectedRepos().length === 0 && !detectingWorkspace()) {
+    <z-empty-state title="Keine Repositories im Workspace erkannt">
+      Prüfe die lokalen Git-Remotes des ausgewählten Workspaces.
+    </z-empty-state>
+  } @else {
+    <z-table-container ariaLabel="Erkannte Forge-Repositories im Workspace">
+      <table zTable>
+        <thead>
+          <tr>
+            <th>Layer / Lokaler Pfad</th>
+            <th>Provider</th>
+            <th>Zugeordnete Instanz</th>
+            <th>Repository</th>
+            <th>Auth</th>
+            <th>Auswahl</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (det of detectedRepos(); track det.layerId || det.repoPath) {
+            <tr>
+              <td>
+                <div class="forge-cell-stack">
+                  <span class="title-sm">
+                    {{ det.layerName || det.layerId || 'Workspace-Root' }}
+                  </span>
+                  <span class="caption z-mono z-muted">{{ det.repoPath }}</span>
+                </div>
+              </td>
+              <td>
+                @if (det.detected && det.provider) {
+                  <z-badge [status]="providerBadgeStatus(det.provider)">
+                    {{ providerLabel(det.provider) }}
+                  </z-badge>
+                } @else {
+                  <z-badge status="warning">Nicht erkannt</z-badge>
+                }
+              </td>
+              <td>
+                @if (det.instanceName || det.baseUrl) {
+                  <div class="forge-cell-stack">
+                    <span class="body-sm">{{ det.instanceName || 'Auto-Match' }}</span>
+                    @if (det.baseUrl) {
+                      <span class="caption z-mono z-muted">{{ det.baseUrl }}</span>
+                    }
+                  </div>
+                } @else {
+                  <span class="z-muted">—</span>
+                }
+              </td>
+              <td>
+                @if (det.fullPath) {
+                  @if (det.webUrl) {
+                    <a
+                      class="forge-link mono-sm"
+                      [href]="det.webUrl"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {{ det.fullPath }}
+                      <z-icon name="open_in_new" size="sm" />
+                    </a>
+                  } @else {
+                    <span class="mono-sm">{{ det.fullPath }}</span>
+                  }
+                } @else if (det.error) {
+                  <span class="caption z-muted">{{ det.error }}</span>
+                } @else {
+                  <span class="z-muted">—</span>
+                }
+              </td>
+              <td>
+                <z-badge [status]="det.hasAuth ? 'success' : 'warning'" [dot]="true">
+                  {{ det.hasAuth ? 'Authentifiziert' : 'Kein Token' }}
+                </z-badge>
+              </td>
+              <td>
+                @if (isLayerActive(det)) {
+                  <z-badge status="info">Aktiv</z-badge>
+                } @else {
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    type="button"
+                    (click)="selectLayer.emit(det.layerId ?? '')"
+                  >
+                    Auswählen
+                  </button>
+                }
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  }
+</z-panel>

@@ -426,7 +426,7 @@
     <!-- SUB-TAB: JSON BODY -->
     @if (requestTab() === 'body') {
       @if (!methodSupportsBody()) {
-        <z-alert status="info" icon="info" title="Body bei {{ method() }}-Requests">
+        <z-alert status="info" role="status" aria-live="polite" icon="info" title="Body bei {{ method() }}-Requests">
           HTTP-{{ method() }}-Requests senden in der Regel keinen Request-Body. Für JSON-Payloads wechsle auf POST, PUT oder PATCH.
         </z-alert>
       }

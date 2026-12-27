@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // RuleItem is a single toggleable instruction enforced for agents in a workspace.
@@ -223,7 +225,7 @@ func SyncPolicyRuleFile(workspacePath string, p PolicyConfig) error {
 	sb.WriteString("# Regel 10 — Zenit Ops Konfigurierte Policies\n\n")
 	sb.WriteString("_Automatisch verwaltet über Zenit Ops → Regeln & Policies._\n\n")
 	sb.WriteString(RenderPolicyPromptBlock(p))
-	return os.WriteFile(filepath.Join(rulesDir, "10-zenit-ops-policies.md"), []byte(sb.String()), 0o644)
+	return fsutil.WriteFileAtomicWithDir(filepath.Join(rulesDir, "10-zenit-ops-policies.md"), []byte(sb.String()), 0o755, 0o644)
 }
 
 // ListRuleFiles returns all markdown rule files in .agent/rules/.
@@ -283,7 +285,7 @@ func SaveRuleFile(workspacePath, fileName, content string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, base), []byte(content), 0o644)
+	return fsutil.WriteFileAtomicWithDir(filepath.Join(dir, base), []byte(content), 0o755, 0o644)
 }
 
 // DeleteRuleFile removes a custom rule file from .agent/rules/, protecting core rule 00.

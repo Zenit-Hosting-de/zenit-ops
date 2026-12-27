@@ -1,0 +1,369 @@
+<div class="z-stack">
+  <!-- Live Context-Pressure Monitor -->
+  <z-panel title="Live Context-Pressure Monitor" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-select size="sm">
+        <select
+          aria-label="Modellfenster für Kontext-Berechnung"
+          [ngModel]="pressureModel()"
+          (ngModelChange)="pressureModelChange.emit($event)"
+        >
+          <option value="">Aktives Modell-Fenster (Auto)</option>
+          @for (m of allKnownModels(); track m.id) {
+            <option [value]="m.id">{{ m.label }}</option>
+          }
+        </select>
+      </z-select>
+
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="loadingPressure()"
+        (click)="reloadPressure.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Prüfen
+      </button>
+    </div>
+
+    @if (pressureError(); as prErr) {
+      <z-alert status="danger" role="alert" title="Kontext-Status konnte nicht geladen werden">
+        {{ prErr }}
+      </z-alert>
+    } @else if (pressure(); as p) {
+      <div class="z-stack">
+        @if (p.recommendHandoff) {
+          <z-alert
+            [status]="pressureAlertStatus(p.level)"
+            [attr.role]="pressureAlertStatus(p.level) === 'danger' ? 'alert' : 'status'"
+            title="Handoff empfohlen — starte eine frische, komprimierte Session"
+            icon="warning"
+          >
+            {{ p.message }} Erstelle unten ein kompaktes Handout und setze nahtlos mit frischem Kontext-Fenster fort.
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              zAlertAction
+              [loading]="creatingHandoff()"
+              (click)="createThresholdHandoff.emit()"
+            >
+              Sofort-Handoff erstellen
+            </button>
+          </z-alert>
+        }
+
+        <z-metrics>
+          <z-metric
+            label="Kontext-Auslastung"
+            [value]="formatPercent(p.percentUsed)"
+            unit="%"
+            [percent]="p.percentUsed"
+            [sub]="pressureLevelLabel(p.level) + ' · ' + formatNumber(p.estimatedTokens) + ' / ' + formatNumber(p.contextWindow) + ' Tokens'"
+          />
+          <z-metric
+            label="Modell-Fenster"
+            [value]="p.model || 'Standard'"
+            [sub]="formatNumber(p.contextWindow) + ' Tokens Kapazität'"
+          />
+          <z-metric
+            label="Aktuelle Jobs"
+            [value]="formatNumber(p.recentJobCount)"
+            [sub]="p.lastHandoffAt ? 'Letztes Handoff: ' + formatTimestamp(p.lastHandoffAt) : 'Noch kein Handoff gespeichert'"
+          />
+        </z-metrics>
+
+        <div class="z-stack gh-stack-xs">
+          <div class="gh-head-row">
+            <span class="caption z-muted">{{ p.message }}</span>
+            <z-badge [status]="pressureBadgeStatus(p.level)" [dot]="true">
+              {{ pressureLevelLabel(p.level) }} ({{ formatPercent(p.percentUsed) }}&nbsp;%)
+            </z-badge>
+          </div>
+          <div
+            class="gh-progress-track"
+            role="progressbar"
+            aria-label="Kontext-Auslastung in Prozent"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            [attr.aria-valuenow]="clampPercent(p.percentUsed)"
+          >
+            <div
+              class="gh-progress-fill"
+              [class.gh-progress-fill--success]="p.level === 'healthy'"
+              [class.gh-progress-fill--warning]="p.level === 'warning'"
+              [class.gh-progress-fill--danger]="p.level === 'critical'"
+              [style.width.%]="clampPercent(p.percentUsed)"
+            ></div>
+          </div>
+        </div>
+      </div>
+    } @else {
+      <p class="body-sm z-muted gh-note">Lade Kontext-Auslastung…</p>
+    }
+  </z-panel>
+
+  <!-- Neues Handoff / Handout erstellen -->
+  <z-panel title="Neues Handoff / Handout erstellen" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info">Bereich: {{ scopeLabel() }}</z-badge>
+    </div>
+
+    <form class="z-stack" (ngSubmit)="createHandoff.emit()">
+      <z-field label="Optionaler Titel" for="gh-handoff-title">
+        <input
+          zInput
+          id="gh-handoff-title"
+          name="handoffTitle"
+          [ngModel]="handoffTitle()"
+          (ngModelChange)="handoffTitleChange.emit($event)"
+          placeholder="z. B. Auth-Refactor abgeschlossen — bereit für Integrationstests"
+        />
+      </z-field>
+
+      <div class="ops-grid-equal">
+        <z-field label="Zusammenfassung / aktueller Fokus" for="gh-handoff-summary">
+          <textarea
+            zInput
+            id="gh-handoff-summary"
+            name="handoffSummary"
+            rows="4"
+            [ngModel]="handoffSummary()"
+            (ngModelChange)="handoffSummaryChange.emit($event)"
+            placeholder="Was wurde erreicht, welche Entscheidungen stehen fest und worauf liegt der aktuelle Fokus?"
+          ></textarea>
+        </z-field>
+
+        <z-field label="Nächste Schritte (eine Aufgabe pro Zeile)" for="gh-handoff-steps">
+          <textarea
+            zInput
+            id="gh-handoff-steps"
+            name="handoffNextSteps"
+            rows="4"
+            [ngModel]="handoffNextStepsText()"
+            (ngModelChange)="handoffNextStepsTextChange.emit($event)"
+            placeholder="1. Unit-Tests für Graph-Query ergänzen&#10;2. Frontend-Build prüfen&#10;3. PR erstellen"
+          ></textarea>
+        </z-field>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          type="submit"
+          [loading]="creatingHandoff()"
+        >
+          <z-icon name="compress" size="sm" />
+          Kontext komprimieren &amp; Handoff speichern
+        </button>
+        @if (handoffTitle() || handoffSummary() || handoffNextStepsText()) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="resetHandoffForm.emit()"
+          >
+            Eingaben leeren
+          </button>
+        }
+      </div>
+    </form>
+  </z-panel>
+
+  <!-- Handoff-Historie & 1-Klick Fortsetzen -->
+  <z-panel title="Handoff-Historie &amp; 1-Klick Fortsetzen" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="neutral">{{ handoffs().length }} gespeichert</z-badge>
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="loadingHandoffs()"
+        (click)="reloadHandoffs.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+    </div>
+
+    <div class="z-stack">
+      <!-- Quick Provider / Model Choice for Resume -->
+      <div class="ops-form-row">
+        <z-field label="Provider für frische Session (optional)" for="gh-resume-provider">
+          <z-select size="sm">
+            <select
+              id="gh-resume-provider"
+              name="resumeProvider"
+              [ngModel]="resumeProvider()"
+              (ngModelChange)="resumeProviderChange.emit($event)"
+            >
+              <option value="">Standard-Provider ({{ defaultProviderLabel() }})</option>
+              @for (prov of availableProviders(); track prov.id) {
+                <option [value]="prov.id">
+                  {{ prov.name }}{{ prov.found ? '' : ' (nicht gefunden)' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Modell für frische Session (optional)" for="gh-resume-model">
+          <z-select size="sm">
+            <select
+              id="gh-resume-model"
+              name="resumeModel"
+              [ngModel]="resumeModel()"
+              (ngModelChange)="resumeModelChange.emit($event)"
+            >
+              <option value="">Provider-Standardmodell</option>
+              @for (m of resumeModelOptions(); track m.id) {
+                <option [value]="m.id">{{ m.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      @if (handoffError(); as hErr) {
+        <z-alert status="danger" role="alert" title="Handoffs konnten nicht geladen werden">
+          {{ hErr }}
+        </z-alert>
+      }
+
+      @if (handoffs().length === 0 && !loadingHandoffs()) {
+        <z-empty-state title="Noch keine Handoffs gespeichert">
+          Speichere oben dein erstes kompaktes Handout, um lange Agent-Sessions sauber und token-sparend fortzusetzen.
+        </z-empty-state>
+      } @else {
+        @for (h of handoffs(); track h.id) {
+          <article class="gh-handoff-card">
+            <div class="gh-handoff-head">
+              <div class="z-stack gh-stack-xs">
+                <span class="title-sm">{{ h.title || 'Unbenanntes Handoff' }}</span>
+                <span class="caption z-muted">
+                  Erstellt: {{ formatTimestamp(h.createdAt) }}
+                </span>
+              </div>
+
+              <div class="z-cluster">
+                <z-badge [status]="triggerBadgeStatus(h.trigger)">
+                  {{ triggerLabel(h.trigger) }}
+                </z-badge>
+                @if (h.branch) {
+                  <z-badge status="neutral">{{ h.branch }}</z-badge>
+                }
+                @if (h.layerId) {
+                  <z-badge status="info">{{ h.layerId }}</z-badge>
+                }
+                <z-badge status="neutral">
+                  {{ formatNumber(h.tokenEstimate) }}&nbsp;Tokens
+                </z-badge>
+                <z-badge status="success" [dot]="true">
+                  ~{{ formatNumber(h.savedTokensEstimate) }}&nbsp;Tokens eingespart
+                </z-badge>
+              </div>
+            </div>
+
+            @if (h.summary) {
+              <p class="body-sm gh-muted-line">{{ h.summary }}</p>
+            }
+
+            @if (h.changedFiles && h.changedFiles.length > 0) {
+              <div class="z-stack gh-stack-xs">
+                <span class="caption z-muted">Geänderte Dateien ({{ h.changedFiles.length }})</span>
+                <div class="gh-chip-list">
+                  @for (file of h.changedFiles.slice(0, 12); track file) {
+                    <z-badge status="neutral">{{ file }}</z-badge>
+                  }
+                  @if (h.changedFiles.length > 12) {
+                    <z-badge status="neutral">+{{ h.changedFiles.length - 12 }} weitere</z-badge>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (h.nextSteps && h.nextSteps.length > 0) {
+              <div class="z-stack gh-stack-xs">
+                <span class="caption z-muted">Nächste Schritte</span>
+                <ul class="gh-steps-list body-sm">
+                  @for (step of h.nextSteps; track step) {
+                    <li>{{ step }}</li>
+                  }
+                </ul>
+              </div>
+            }
+
+            @if (h.graphHighlights && h.graphHighlights.length > 0) {
+              <div class="z-stack gh-stack-xs">
+                <span class="caption z-muted">Graph-Highlights</span>
+                <div class="gh-chip-list">
+                  @for (hl of h.graphHighlights.slice(0, 8); track hl) {
+                    <z-badge status="info">{{ hl }}</z-badge>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (h.markdown) {
+              <z-disclosure
+                title="Markdown-Vorschau anzeigen"
+                [summary]="formatNumber(h.tokenEstimate) + '\u00a0Tokens'"
+              >
+                <div class="z-stack gh-disclosure-body">
+                  <div class="z-cluster">
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="copyText.emit({ text: h.markdown, label: 'Handoff-Markdown' })"
+                    >
+                      <z-icon name="content_copy" size="sm" />
+                      Markdown kopieren
+                    </button>
+                    @if (h.resumePrompt) {
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        (click)="copyText.emit({ text: h.resumePrompt, label: 'Resume-Prompt' })"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Resume-Prompt kopieren
+                      </button>
+                    }
+                  </div>
+                  <pre class="ops-code-box mono-sm gh-wrap-code">{{ h.markdown }}</pre>
+                </div>
+              </z-disclosure>
+            }
+
+            <div class="gh-handoff-foot">
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [loading]="deletingHandoffId() === h.id"
+                (click)="deleteHandoff.emit(h)"
+              >
+                <z-icon name="delete_outline" size="sm" />
+                Löschen
+              </button>
+
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="resumingHandoffId() === h.id"
+                (click)="resumeHandoff.emit(h)"
+              >
+                <z-icon name="play_arrow" size="sm" />
+                Frische Session mit Handoff starten
+              </button>
+            </div>
+          </article>
+        }
+      }
+    </div>
+  </z-panel>
+</div>

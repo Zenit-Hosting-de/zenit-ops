@@ -1,0 +1,95 @@
+<div class="ga-shell">
+  <!-- Sub-View Navigation -->
+  <div class="ga-nav-bar">
+    <z-segment
+      ariaLabel="Graph-Engine v2 Analyse-Bereiche"
+      [options]="subViewOptions"
+      [value]="activeView()"
+      (valueChange)="onViewChange($event)"
+    />
+
+    <div class="z-cluster">
+      @if (effectiveAnalytics(); as a) {
+        <z-badge [status]="healthBadgeStatus(a.healthScore)" [dot]="true">
+          Architektur: {{ a.healthGrade }} ({{ a.healthScore }}/100)
+        </z-badge>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="loadingAnalytics()"
+        (click)="loadAnalytics()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Analyse aktualisieren
+      </button>
+    </div>
+  </div>
+
+  @if (activeView() === 'architecture') {
+    <app-graph-analytics-architecture
+      [analytics]="effectiveAnalytics()"
+      [loading]="loadingAnalytics()"
+      [error]="analyticsError()"
+      [refactoringAI]="refactoringAI()"
+      [refactorJobId]="refactorJobId()"
+      (refactorRequest)="triggerAIRefactor($event)"
+      (highlightCycle)="highlightCycle($event)"
+      (highlightHotspot)="highlightHotspot($event)"
+      (highlightCoChange)="highlightCoChange($event)"
+      (highlightFinding)="highlightFinding($event)"
+      (inspectNode)="onInspectNode($event)"
+    />
+  }
+
+  @if (activeView() === 'impact') {
+    <app-graph-analytics-impact
+      [targetsInput]="impactTargetsInput()"
+      [maxHops]="impactMaxHops()"
+      [running]="runningImpact()"
+      [error]="impactError()"
+      [report]="impactReport()"
+      [quickTargetSuggestions]="quickTargetSuggestions()"
+      (targetsInputChange)="impactTargetsInput.set($event)"
+      (maxHopsChange)="onMaxHopsChange($event)"
+      (appendTarget)="appendImpactTarget($event)"
+      (runAnalysis)="runImpactAnalysis($event)"
+      (emitHighlights)="emitImpactHighlights($event)"
+      (clearHighlights)="clearHighlights()"
+      (inspectNode)="onInspectNode($event)"
+      (copyText)="onCopyText($event)"
+    />
+  }
+
+  @if (activeView() === 'context') {
+    <app-graph-analytics-context
+      [taskInput]="packTaskInput()"
+      [focusFilesInput]="packFocusFilesInput()"
+      [tokenBudget]="packTokenBudget()"
+      [includeSnippets]="packIncludeSnippets()"
+      [includeTests]="packIncludeTests()"
+      [packing]="packingContext()"
+      [packError]="packError()"
+      [packResult]="packResult()"
+      [symbolQueryInput]="symbolQueryInput()"
+      [lookingUpSymbol]="lookingUpSymbol()"
+      [symbolError]="symbolError()"
+      [symbolResult]="symbolResult()"
+      [quickSymbolSuggestions]="quickSymbolSuggestions()"
+      (taskInputChange)="packTaskInput.set($event)"
+      (focusFilesInputChange)="packFocusFilesInput.set($event)"
+      (tokenBudgetChange)="onTokenBudgetChange($event)"
+      (includeSnippetsChange)="packIncludeSnippets.set($event)"
+      (includeTestsChange)="packIncludeTests.set($event)"
+      (runPack)="runContextPack()"
+      (highlightPackedFiles)="highlightPackedFiles($event)"
+      (symbolQueryInputChange)="symbolQueryInput.set($event)"
+      (runSymbolLookup)="runSymbolLookup()"
+      (quickLookupSymbol)="quickLookupSymbol($event)"
+      (highlightSymbolResult)="highlightSymbolResult($event)"
+      (inspectNode)="onInspectNode($event)"
+      (copyText)="onCopyText($event)"
+    />
+  }
+</div>

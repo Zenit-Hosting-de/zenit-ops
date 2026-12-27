@@ -1,0 +1,103 @@
+<z-panel title="Hintergrund-Daemon &amp; Autostart" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button zBtn="ghost" size="sm" type="button" (click)="refreshDaemon.emit()">Status prüfen</button>
+    @if (daemonStatus()?.autostartEnabled) {
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [loading]="togglingAutostart()"
+        (click)="toggleAutostart.emit(false)"
+      >
+        Autostart deaktivieren
+      </button>
+    } @else {
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="togglingAutostart()"
+        (click)="toggleAutostart.emit(true)"
+      >
+        <z-icon name="power_settings_new" size="sm" />
+        Autostart aktivieren
+      </button>
+    }
+  </div>
+
+  <div class="z-stack">
+    @if (daemonStatus(); as d) {
+      <div class="z-cluster">
+        <z-badge [status]="daemonStatusBadgeStatus(d)" [dot]="true">
+          {{ daemonStatusBadgeText(d) }}
+        </z-badge>
+        <z-badge [status]="isBackgroundDaemonRunning(d) ? 'success' : 'neutral'">
+          Modus: {{ daemonModeLabel(d) }}
+        </z-badge>
+        <z-badge [status]="d.autostartEnabled ? 'success' : 'neutral'" [dot]="true">
+          Autostart: {{ d.autostartEnabled ? 'Aktiv' : 'Aus' }}
+        </z-badge>
+        <span class="caption z-muted">{{ d.autostartMethod }}</span>
+      </div>
+
+      <z-spec-list [items]="buildDaemonSpecs(d)" />
+
+      <p class="caption z-muted ops-text-reset">
+        CLI-Steuerung im Hintergrund:
+        <span class="z-mono">zenit-ops --daemon</span> ·
+        <span class="z-mono">zenit-ops --stop-daemon</span> ·
+        <span class="z-mono">zenit-ops --install-autostart</span>
+      </p>
+    }
+
+    <z-disclosure
+      title="Daemon-Log-Viewer (letzte 200 Zeilen)"
+      [summary]="logsSummary()"
+      [open]="daemonLogsOpen()"
+      (openChange)="logsToggle.emit($event)"
+    >
+      <div class="ops-daemon-logs">
+        <div class="ops-daemon-logs__head">
+          <div class="z-cluster">
+            @if (daemonLogsPath() || daemonStatus()?.logPath; as logPath) {
+              <span class="caption z-mono z-muted">{{ logPath }}</span>
+            }
+            @if (daemonLogsLoaded()) {
+              <z-badge status="neutral">{{ daemonLogsLineCount() }} Zeilen</z-badge>
+            }
+          </div>
+
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="loadingDaemonLogs()"
+            (click)="refreshLogs.emit()"
+          >
+            <z-icon name="refresh" size="sm" />
+            Logs aktualisieren
+          </button>
+        </div>
+
+        @if (daemonLogsError(); as logErr) {
+          <z-alert status="danger" role="alert" title="Daemon-Logs konnten nicht geladen werden">
+            {{ logErr }}
+          </z-alert>
+        } @else if (loadingDaemonLogs() && !daemonLogsLoaded()) {
+          <div class="z-stack" role="status" aria-busy="true" aria-label="Daemon-Logs werden geladen">
+            <z-skeleton width="75%" />
+            <z-skeleton width="92%" />
+            <z-skeleton width="64%" />
+          </div>
+        } @else if (!daemonLogs()) {
+          <p class="caption z-muted ops-text-reset">
+            Keine Daemon-Log-Einträge vorhanden. Starte den Hintergrund-Daemon per
+            <span class="z-mono">zenit-ops --daemon</span>, um Logs zu erfassen.
+          </p>
+        } @else {
+          <pre class="ops-code-box ops-daemon-log-pre mono-sm">{{ daemonLogs() }}</pre>
+        }
+      </div>
+    </z-disclosure>
+  </div>
+</z-panel>

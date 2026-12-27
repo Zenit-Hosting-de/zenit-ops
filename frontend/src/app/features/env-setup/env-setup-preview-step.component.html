@@ -1,0 +1,146 @@
+<z-panel title="Schritt 3: Kontext, Optionen &amp; Datei-Vorschau" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">{{ allPreviewFiles().length }} Dateien geplant</z-badge>
+    @if (recommendedRules().length > 0) {
+      <z-badge status="info">{{ recommendedRules().length }} Regeln</z-badge>
+    }
+    @if (recommendedAgents().length > 0) {
+      <z-badge status="info">{{ recommendedAgents().length }} Subagents</z-badge>
+    }
+  </div>
+
+  <div class="z-stack">
+    <div class="es-options-grid">
+      <div class="es-option-item">
+        <z-checkbox
+          [checked]="buildCodeGraph()"
+          (checkedChange)="buildCodeGraphChange.emit($event)"
+        >
+          Code Knowledge Graph neu bauen (.zenit-graph/)
+        </z-checkbox>
+      </div>
+
+      <div class="es-option-item">
+        <z-checkbox
+          [checked]="seedMemory()"
+          (checkedChange)="seedMemoryChange.emit($event)"
+        >
+          Langzeit-Speicher mit Stack-ADRs initialisieren
+        </z-checkbox>
+      </div>
+
+      <div class="es-option-item">
+        <z-checkbox
+          [checked]="applyPolicyPreset()"
+          (checkedChange)="applyPolicyPresetChange.emit($event)"
+        >
+          Stack-Policies im Workspace aktivieren
+        </z-checkbox>
+      </div>
+
+      <div class="es-option-item">
+        <z-checkbox
+          [checked]="installGitHook()"
+          (checkedChange)="installGitHookChange.emit($event)"
+        >
+          Git post-commit Hook für Graph-Refresh einrichten
+        </z-checkbox>
+      </div>
+    </div>
+
+    @if (recommendedRules().length > 0 || recommendedAgents().length > 0) {
+      <div class="ops-grid-equal">
+        <div class="es-option-item z-stack es-stack-tight">
+          <span class="title-sm">Empfohlene Stack-Regeln</span>
+          @if (recommendedRules().length === 0) {
+            <span class="caption z-muted">Keine zusätzlichen Regeln empfohlen.</span>
+          } @else {
+            <div class="es-chip-list">
+              @for (rule of recommendedRules(); track rule) {
+                <z-badge status="info">{{ rule }}</z-badge>
+              }
+            </div>
+          }
+        </div>
+
+        <div class="es-option-item z-stack es-stack-tight">
+          <span class="title-sm">Empfohlene Subagents</span>
+          @if (recommendedAgents().length === 0) {
+            <span class="caption z-muted">Keine zusätzlichen Subagents empfohlen.</span>
+          } @else {
+            <div class="es-chip-list">
+              @for (agent of recommendedAgents(); track agent) {
+                <z-badge status="success">{{ agent }}</z-badge>
+              }
+            </div>
+          }
+        </div>
+      </div>
+    }
+
+    <div class="z-stack es-stack-tight">
+      <div class="es-section-heading">
+        <span class="title-sm">Datei- &amp; Konfig-Vorschau</span>
+        <span class="caption z-muted">
+          Jede geplante Änderung ist vor der Ausführung vollständig einsehbar.
+        </span>
+      </div>
+
+      @if (allPreviewFiles().length === 0) {
+        <p class="body-sm z-muted es-note">
+          Keine Dateien in der Vorschau vorhanden. Klicke auf „Neu analysieren“ oder „MCP-Konfig-Vorschau laden“.
+        </p>
+      } @else {
+        <div class="es-file-list">
+          @for (file of allPreviewFiles(); track file.path) {
+            <div class="es-file-card">
+              <div class="es-row-between">
+                <div class="z-cluster">
+                  <z-badge [status]="fileActionBadgeStatus(file.action)" [dot]="true">
+                    {{ fileActionLabel(file.action) }}
+                  </z-badge>
+                  <span class="mono-sm">{{ file.path }}</span>
+                </div>
+                <div class="z-cluster">
+                  @if (file.category) {
+                    <z-badge status="neutral">{{ file.category }}</z-badge>
+                  }
+                  @if (file.protected) {
+                    <z-badge status="info">Geschützt</z-badge>
+                  }
+                </div>
+              </div>
+
+              @if (file.summary) {
+                <span class="body-sm z-muted">{{ file.summary }}</span>
+              }
+
+              @if (file.preview) {
+                <z-disclosure
+                  title="Datei-Inhalt anzeigen"
+                  [summary]="previewLineSummary(file.preview)"
+                >
+                  <div class="z-stack es-disclosure-body">
+                    <div class="z-cluster">
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Vorschau kopieren: ' + file.path"
+                        (click)="copyPreview.emit({ text: file.preview, label: file.path })"
+                      >
+                        <z-icon name="content_copy" size="sm" />
+                        Vorschau kopieren
+                      </button>
+                    </div>
+                    <pre class="ops-code-box mono-sm es-wrap-code">{{ file.preview }}</pre>
+                  </div>
+                </z-disclosure>
+              }
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </div>
+</z-panel>

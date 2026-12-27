@@ -46,7 +46,7 @@
   </z-empty-state>
 } @else {
   @if (errorMsg()) {
-    <z-alert status="danger" title="Fehler" icon="error">
+    <z-alert status="danger" title="Fehler" icon="error" role="alert">
       <div class="z-cluster env-row-between">
         <span>{{ errorMsg() }}</span>
         <button zBtn="ghost" size="sm" type="button" (click)="errorMsg.set(null)">

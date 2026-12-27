@@ -71,7 +71,19 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 		}
 	} else {
 		// SCP-style SSH URL: [user@]host:owner/repo[.git]
+		// Handle bracketed IPv6 literals (e.g. git@[::1]:team/app.git) before falling back to the first ':'.
 		colonIdx := strings.Index(trimmed, ":")
+		if openIdx := strings.Index(trimmed, "["); openIdx >= 0 && (colonIdx < 0 || openIdx < colonIdx) {
+			closeRel := strings.Index(trimmed[openIdx:], "]")
+			if closeRel < 0 {
+				return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
+			}
+			afterBracket := openIdx + closeRel + 1
+			if afterBracket >= len(trimmed) || trimmed[afterBracket] != ':' {
+				return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
+			}
+			colonIdx = afterBracket
+		}
 		if colonIdx <= 0 {
 			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
 		}
@@ -86,8 +98,13 @@ func ParseRemoteURL(raw string) (ParsedRemote, error) {
 			left = left[atIdx+1:]
 		}
 		hostname = strings.ToLower(strings.TrimSpace(left))
-		hostname = strings.TrimPrefix(hostname, "[")
-		hostname = strings.TrimSuffix(hostname, "]")
+		if strings.HasPrefix(hostname, "[") && strings.HasSuffix(hostname, "]") {
+			hostname = strings.TrimPrefix(hostname, "[")
+			hostname = strings.TrimSuffix(hostname, "]")
+		}
+		if strings.ContainsAny(hostname, "[]") {
+			return ParsedRemote{}, fmt.Errorf("invalid remote URL %q", trimmed)
+		}
 		if hostname == "" {
 			return ParsedRemote{}, fmt.Errorf("remote URL %q is missing a host", trimmed)
 		}

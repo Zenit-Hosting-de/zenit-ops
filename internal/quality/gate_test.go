@@ -703,4 +703,3 @@ func TestCustomCheckTimeoutClampingAndExecution(t *testing.T) {
 		t.Fatalf("expected RunWorkspace to append report to history, got hist=%+v err=%v", hist, err)
 	}
 }
-

@@ -94,19 +94,19 @@ func (s *Server) handleUpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Enabled                *bool   `json:"enabled"`
-		MaxConcurrentPipelines *int    `json:"maxConcurrentPipelines"`
+		Enabled                *bool     `json:"enabled"`
+		MaxConcurrentPipelines *int      `json:"maxConcurrentPipelines"`
 		AutoCreatePRs          *bool     `json:"autoCreatePRs"`
 		AutoPRDraft            *bool     `json:"autoPRDraft"`
 		AutoMergeToDevelop     *bool     `json:"autoMergeToDevelop"`
 		AutoMergeTargetBranch  *string   `json:"autoMergeTargetBranch"`
 		ProtectedBranches      *[]string `json:"protectedBranches"`
 		UseWorktrees           *bool     `json:"useWorktrees"`
-		EnableVerifier         *bool   `json:"enableVerifier"`
-		MaxVerifierFixLoops    *int    `json:"maxVerifierFixLoops"`
-		AutoPlan               *bool   `json:"autoPlan"`
-		DefaultStartLayer      *string `json:"defaultStartLayer"`
-		PauseOnFailure         *bool   `json:"pauseOnFailure"`
+		EnableVerifier         *bool     `json:"enableVerifier"`
+		MaxVerifierFixLoops    *int      `json:"maxVerifierFixLoops"`
+		AutoPlan               *bool     `json:"autoPlan"`
+		DefaultStartLayer      *string   `json:"defaultStartLayer"`
+		PauseOnFailure         *bool     `json:"pauseOnFailure"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -213,26 +213,26 @@ func (s *Server) handleCreateGoal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Title               string                  `json:"title"`
-		Description         string                  `json:"description"`
-		Priority            tasks.Priority          `json:"priority"`
-		TargetLayers        []string                `json:"targetLayers"`
-		TargetReleaseTag    string                  `json:"targetReleaseTag"`
+		Title                 string                  `json:"title"`
+		Description           string                  `json:"description"`
+		Priority              tasks.Priority          `json:"priority"`
+		TargetLayers          []string                `json:"targetLayers"`
+		TargetReleaseTag      string                  `json:"targetReleaseTag"`
 		AutoCreatePRs         *bool                   `json:"autoCreatePRs"`
 		AutoPRDraft           *bool                   `json:"autoPRDraft"`
 		AutoMergeToDevelop    *bool                   `json:"autoMergeToDevelop"`
 		AutoMergeTargetBranch *string                 `json:"autoMergeTargetBranch"`
 		ProtectedBranches     *[]string               `json:"protectedBranches"`
 		UseWorktrees          *bool                   `json:"useWorktrees"`
-		EnableVerifier      *bool                   `json:"enableVerifier"`
-		MaxVerifierFixLoops *int                    `json:"maxVerifierFixLoops"`
-		AutoPlan            *bool                   `json:"autoPlan"`
-		MaxRetriesPerTask   *int                    `json:"maxRetriesPerTask"`
-		MaxConcurrentRuns   *int                    `json:"maxConcurrentRuns"`
-		StopOnFailure       *bool                   `json:"stopOnFailure"`
-		AutoDecompose       string                  `json:"autoDecompose"`
-		AutoStart           bool                    `json:"autoStart"`
-		Tickets             []autopilot.TicketDraft `json:"tickets"`
+		EnableVerifier        *bool                   `json:"enableVerifier"`
+		MaxVerifierFixLoops   *int                    `json:"maxVerifierFixLoops"`
+		AutoPlan              *bool                   `json:"autoPlan"`
+		MaxRetriesPerTask     *int                    `json:"maxRetriesPerTask"`
+		MaxConcurrentRuns     *int                    `json:"maxConcurrentRuns"`
+		StopOnFailure         *bool                   `json:"stopOnFailure"`
+		AutoDecompose         string                  `json:"autoDecompose"`
+		AutoStart             bool                    `json:"autoStart"`
+		Tickets               []autopilot.TicketDraft `json:"tickets"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid json payload")
@@ -241,23 +241,23 @@ func (s *Server) handleCreateGoal(w http.ResponseWriter, r *http.Request) {
 
 	wsCfg := s.deps.Autopilot.GetConfig(ws.ID)
 	goal := autopilot.Goal{
-		Title:               body.Title,
-		Description:         body.Description,
-		Priority:            body.Priority,
-		TargetLayers:        body.TargetLayers,
-		TargetReleaseTag:    body.TargetReleaseTag,
+		Title:                 body.Title,
+		Description:           body.Description,
+		Priority:              body.Priority,
+		TargetLayers:          body.TargetLayers,
+		TargetReleaseTag:      body.TargetReleaseTag,
 		AutoCreatePRs:         wsCfg.AutoCreatePRs,
 		AutoPRDraft:           wsCfg.AutoPRDraft,
 		AutoMergeToDevelop:    wsCfg.AutoMergeToDevelop,
 		AutoMergeTargetBranch: wsCfg.AutoMergeTargetBranch,
 		ProtectedBranches:     append([]string(nil), wsCfg.ProtectedBranches...),
 		UseWorktrees:          wsCfg.UseWorktrees,
-		EnableVerifier:      wsCfg.EnableVerifier,
-		MaxVerifierFixLoops: wsCfg.MaxVerifierFixLoops,
-		AutoPlan:            wsCfg.AutoPlan,
-		MaxRetriesPerTask:   1,
-		MaxConcurrentRuns:   wsCfg.MaxConcurrentPipelines,
-		StopOnFailure:       wsCfg.PauseOnFailure,
+		EnableVerifier:        wsCfg.EnableVerifier,
+		MaxVerifierFixLoops:   wsCfg.MaxVerifierFixLoops,
+		AutoPlan:              wsCfg.AutoPlan,
+		MaxRetriesPerTask:     1,
+		MaxConcurrentRuns:     wsCfg.MaxConcurrentPipelines,
+		StopOnFailure:         wsCfg.PauseOnFailure,
 	}
 	if body.AutoCreatePRs != nil {
 		goal.AutoCreatePRs = *body.AutoCreatePRs

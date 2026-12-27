@@ -15,8 +15,17 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/bus"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitforge"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/sshclient"
 )
+
+const deployMaxRedirects = 5
+
+var deployURLPolicy = netguard.URLPolicy{
+	AllowLoopback: true,
+	BlockSelf:     true,
+	BlockMetadata: true,
+}
 
 // DeployRunOptions configures manual or automatic pipeline layer deployment.
 type DeployRunOptions struct {
@@ -280,6 +289,16 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				failedCount++
 				break
 			}
+			parsedHookURL, hookErr := netguard.ValidateOutboundURL(hookURL, deployURLPolicy)
+			if hookErr != nil {
+				res.Status = "failed"
+				res.Phase = "done"
+				res.ExitCode = 1
+				res.Error = fmt.Sprintf("Webhook-URL blockiert: %v", hookErr)
+				res.FinishedAt = time.Now().UTC()
+				failedCount++
+				break
+			}
 			if opts.DryRun {
 				res.Status = "dry_run"
 				res.Phase = "done"
@@ -303,7 +322,7 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				"timestamp":    time.Now().UTC().Format(time.RFC3339),
 			}
 			rawBody, _ := json.Marshal(payload)
-			wReq, wErr := http.NewRequestWithContext(ctx, http.MethodPost, hookURL, bytes.NewReader(rawBody))
+			wReq, wErr := http.NewRequestWithContext(ctx, http.MethodPost, parsedHookURL.String(), bytes.NewReader(rawBody))
 			if wErr != nil {
 				res.Status = "failed"
 				res.Phase = "done"
@@ -314,9 +333,12 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 				break
 			}
 			wReq.Header.Set("Content-Type", "application/json")
-			wClient := &http.Client{Timeout: 15 * time.Second}
+			wClient := netguard.NewHardenedHTTPClient(15*time.Second, deployMaxRedirects, deployURLPolicy)
 			wResp, wErr := wClient.Do(wReq)
 			if wErr != nil {
+				if tr, ok := wClient.Transport.(*http.Transport); ok {
+					tr.CloseIdleConnections()
+				}
 				res.Status = "failed"
 				res.Phase = "done"
 				res.ExitCode = 1
@@ -327,6 +349,9 @@ func (e *Engine) DeployRunWithOptions(ctx context.Context, workspaceID, runID st
 			}
 			respBytes, _ := io.ReadAll(io.LimitReader(wResp.Body, 2000))
 			_ = wResp.Body.Close()
+			if tr, ok := wClient.Transport.(*http.Transport); ok {
+				tr.CloseIdleConnections()
+			}
 			res.Stdout = strings.TrimSpace(string(respBytes))
 			res.FinishedAt = time.Now().UTC()
 			if wResp.StatusCode < 200 || wResp.StatusCode >= 300 {
@@ -932,7 +957,14 @@ func runPostDeployHealthCheck(ctx context.Context, sshStore *sshclient.Store, ss
 	}
 
 	if strings.HasPrefix(strings.ToLower(spec), "http://") || strings.HasPrefix(strings.ToLower(spec), "https://") {
-		client := &http.Client{Timeout: 8 * time.Second}
+		parsedURL, err := netguard.ValidateOutboundURL(spec, deployURLPolicy)
+		if err != nil {
+			return false, err.Error()
+		}
+		client := netguard.NewHardenedHTTPClient(8*time.Second, deployMaxRedirects, deployURLPolicy)
+		if tr, ok := client.Transport.(*http.Transport); ok {
+			defer tr.CloseIdleConnections()
+		}
 		var lastMsg string
 		for attempt := 0; attempt < 3; attempt++ {
 			if attempt > 0 {
@@ -942,7 +974,7 @@ func runPostDeployHealthCheck(ctx context.Context, sshStore *sshclient.Store, ss
 				case <-time.After(2 * time.Second):
 				}
 			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, spec, nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsedURL.String(), nil)
 			if err != nil {
 				return false, err.Error()
 			}

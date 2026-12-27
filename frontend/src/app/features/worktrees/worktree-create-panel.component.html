@@ -1,0 +1,77 @@
+<z-panel title="Neues Worktree anlegen" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (branchPreview()) {
+      <z-badge status="info" [dot]="true">Branch: {{ branchPreview() }}</z-badge>
+    }
+  </div>
+
+  <div class="z-stack">
+    <div class="wt-form-grid">
+      <z-field
+        label="Name / Slug"
+        for="wt-create-name"
+        hint="Wird als Sandbox-Ordnername genutzt (z. B. feature-auth)."
+      >
+        <input
+          zInput
+          id="wt-create-name"
+          name="createName"
+          [ngModel]="name()"
+          (ngModelChange)="nameChange.emit($event)"
+          placeholder="feature-auth"
+        />
+      </z-field>
+
+      <z-field
+        label="Branch (optional)"
+        for="wt-create-branch"
+        hint="Standard: agent/<name> — bei bestehendem Branch dessen Name."
+      >
+        <input
+          zInput
+          id="wt-create-branch"
+          name="createBranch"
+          [ngModel]="branch()"
+          (ngModelChange)="branchChange.emit($event)"
+          [placeholder]="branchPlaceholder()"
+        />
+      </z-field>
+
+      <z-field
+        label="Base-Ref"
+        for="wt-create-base"
+        hint="Ausgangspunkt für den neuen Branch (Standard: HEAD)."
+      >
+        <input
+          zInput
+          id="wt-create-base"
+          name="createBaseRef"
+          [ngModel]="baseRef()"
+          (ngModelChange)="baseRefChange.emit($event)"
+          [disabled]="existing()"
+          placeholder="HEAD"
+        />
+      </z-field>
+    </div>
+
+    <div class="wt-row-between">
+      <z-checkbox
+        [checked]="existing()"
+        (checkedChange)="existingChange.emit($event)"
+      >
+        Bestehenden Branch auschecken
+      </z-checkbox>
+
+      <button
+        zBtn="primary"
+        type="button"
+        [loading]="creating()"
+        [disabled]="!canCreate()"
+        (click)="createWorktree.emit()"
+      >
+        <z-icon name="add" size="sm" />
+        Worktree anlegen
+      </button>
+    </div>
+  </div>
+</z-panel>

@@ -1,0 +1,258 @@
+<div class="z-stack">
+  <z-panel title="Git-Ref Architektur-Diff" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (gitDiffReport(); as rep) {
+        <z-badge status="neutral">
+          {{ rep.baseCommit ? rep.baseCommit.slice(0, 7) : rep.baseRef }} → {{ rep.headCommit ? rep.headCommit.slice(0, 7) : (rep.headRef || 'HEAD') }}
+        </z-badge>
+        <z-badge [status]="riskBadgeStatus(rep.riskLevel)" [dot]="true">
+          Risiko: {{ riskLabel(rep.riskLevel) }} ({{ formatInt(rep.riskScore) }}/100)
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-query-bar">
+        <z-field label="Basis-Git-Referenz (Base-Ref)" for="gv5-git-base-ref">
+          <input
+            zInput
+            id="gv5-git-base-ref"
+            type="text"
+            name="gitDiffBaseRef"
+            class="mono-sm"
+            placeholder="HEAD~1"
+            [ngModel]="gitBaseRefInput()"
+            (ngModelChange)="gitBaseRefInputChange.emit($event)"
+            (keydown.enter)="runDiff.emit()"
+          />
+        </z-field>
+
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="loadingGitDiff()"
+          (click)="runDiff.emit()"
+        >
+          <z-icon name="difference" size="sm" />
+          Architektur-Diff berechnen
+        </button>
+      </div>
+
+      <div class="gv5-preset-row" role="group" aria-label="Basis-Referenz Schnellauswahl">
+        <span class="caption z-muted">Schnellauswahl:</span>
+        @for (preset of gitRefPresets; track preset) {
+          <button
+            type="button"
+            class="gv5-preset-chip caption"
+            [class.gv5-preset-chip--active]="gitBaseRefInput().trim() === preset"
+            [attr.aria-pressed]="gitBaseRefInput().trim() === preset"
+            (click)="applyPreset.emit(preset)"
+          >
+            {{ preset }}
+          </button>
+        }
+      </div>
+
+      @if (gitDiffError(); as err) {
+        <z-alert status="danger" title="Git-Architektur-Diff fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (gitDiffReport(); as rep) {
+        @if (rep.newCycles > 0) {
+          <z-alert status="warning" title="Neue Abhängigkeitszyklen eingeführt" icon="warning">
+            Zwischen {{ rep.baseRef }} und {{ rep.headRef || 'HEAD' }} wurden {{ formatInt(rep.newCycles) }} neue Zyklus-Beziehungen erkannt. Prüfe die Import-Änderungen unten.
+          </z-alert>
+        }
+
+        <z-metrics>
+          <z-metric
+            label="Geänderte Dateien"
+            [value]="formatInt(rep.changedFiles)"
+            [sub]="'+' + formatInt(rep.addedFiles) + ' A / ~' + formatInt(rep.modifiedFiles) + ' M / -' + formatInt(rep.deletedFiles) + ' D'"
+          />
+          <z-metric
+            label="Symbole (+/-)"
+            [value]="'+' + formatInt(rep.addedSymbols) + ' / -' + formatInt(rep.removedSymbols)"
+            [sub]="'Kanten: +' + formatInt(rep.addedEdges) + ' / -' + formatInt(rep.removedEdges)"
+          />
+          <z-metric
+            label="Komplexitäts-Delta"
+            [value]="formatSignedInt(rep.complexityDelta)"
+            [sub]="rep.complexityDelta > 0 ? 'Komplexität gestiegen' : (rep.complexityDelta < 0 ? 'Komplexität reduziert' : 'Unverändert')"
+          />
+          <z-metric
+            label="Neue / Gelöste Zyklen"
+            [value]="'+' + formatInt(rep.newCycles) + ' / -' + formatInt(rep.resolvedCycles)"
+            sub="Zyklische Modulabhängigkeiten"
+          />
+          <z-metric
+            label="Architektur-Risiko"
+            [value]="formatInt(rep.riskScore)"
+            unit="/ 100"
+            [percent]="clampPercent(rep.riskScore)"
+            [sub]="'Risikostufe: ' + riskLabel(rep.riskLevel)"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+
+        <!-- API Route Changes -->
+        @if ((rep.newRoutes ?? []).length > 0 || (rep.removedRoutes ?? []).length > 0) {
+          <div class="gv5-route-grid">
+            <div class="gv5-sub-box">
+              <div class="gv5-row-head">
+                <h3 class="title-sm gv5-heading">Neue API-Routen</h3>
+                <z-badge status="success">+{{ formatInt((rep.newRoutes ?? []).length) }}</z-badge>
+              </div>
+              @if ((rep.newRoutes ?? []).length === 0) {
+                <span class="caption z-muted">Keine neuen Routen</span>
+              } @else {
+                <div class="gv5-chip-list">
+                  @for (route of rep.newRoutes ?? []; track route) {
+                    <span class="gv5-token-pill gv5-token-pill--added caption">+ {{ route }}</span>
+                  }
+                </div>
+              }
+            </div>
+
+            <div class="gv5-sub-box">
+              <div class="gv5-row-head">
+                <h3 class="title-sm gv5-heading">Entfernte API-Routen</h3>
+                <z-badge [status]="(rep.removedRoutes ?? []).length > 0 ? 'danger' : 'neutral'">
+                  -{{ formatInt((rep.removedRoutes ?? []).length) }}
+                </z-badge>
+              </div>
+              @if ((rep.removedRoutes ?? []).length === 0) {
+                <span class="caption z-muted">Keine entfernten Routen</span>
+              } @else {
+                <div class="gv5-chip-list">
+                  @for (route of rep.removedRoutes ?? []; track route) {
+                    <span class="gv5-token-pill gv5-token-pill--removed caption">- {{ route }}</span>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- Per-File Architectural Delta Table -->
+        @if ((rep.fileDeltas ?? []).length === 0) {
+          <z-empty-state title="Keine strukturellen Datei-Deltas gefunden">
+            Gegenüber {{ rep.baseRef }} wurden keine geänderten Code-Dateien im aktiven Scope erkannt.
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Architektur-Deltas pro Datei">
+            <table zTable>
+              <caption class="z-visually-hidden">Architektur-Deltas pro Datei</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Datei &amp; Subsystem</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Komplexität</th>
+                  <th scope="col">Symbole (+/-)</th>
+                  <th scope="col">Imports (+/-)</th>
+                  <th scope="col" zNum>PageRank</th>
+                  <th scope="col">Aktion</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (delta of rep.fileDeltas ?? []; track delta.file) {
+                  <tr class="gv5-click-row" (click)="nodeSelected.emit(delta.file)">
+                    <td>
+                      <div class="gv5-cell-stack">
+                        <button
+                          type="button"
+                          class="gv5-link-btn mono-sm gv5-mono-break"
+                          [title]="'Im Graph untersuchen: ' + delta.file"
+                          [attr.aria-label]="'Im Graph prüfen: ' + delta.file"
+                          (click)="$event.stopPropagation(); nodeSelected.emit(delta.file)"
+                        >
+                          <z-icon name="open_in_new" size="sm" />
+                          {{ delta.file }}
+                        </button>
+                        <span class="caption z-muted">{{ delta.subsystem || '—' }}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <z-badge [status]="diffFileStatus(delta.status)">
+                        {{ diffFileStatusLabel(delta.status) }}
+                      </z-badge>
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        <span class="mono-sm">
+                          {{ formatInt(delta.complexityBefore) }} → {{ formatInt(delta.complexityAfter) }}
+                        </span>
+                        <z-badge [status]="complexityDeltaStatus(delta.complexityDelta)">
+                          {{ formatSignedInt(delta.complexityDelta) }}
+                        </z-badge>
+                      </div>
+                    </td>
+                    <td>
+                      <div class="gv5-chip-list">
+                        @for (sym of (delta.addedSymbols ?? []).slice(0, 4); track 'a-' + sym + $index) {
+                          <span class="gv5-token-pill gv5-token-pill--added caption">+{{ sym }}</span>
+                        }
+                        @for (sym of (delta.removedSymbols ?? []).slice(0, 4); track 'r-' + sym + $index) {
+                          <span class="gv5-token-pill gv5-token-pill--removed caption">-{{ sym }}</span>
+                        }
+                        @if ((delta.addedSymbols ?? []).length > 4 || (delta.removedSymbols ?? []).length > 4) {
+                          <span class="caption z-muted">
+                            (+{{ formatInt((delta.addedSymbols ?? []).length) }} / -{{ formatInt((delta.removedSymbols ?? []).length) }})
+                          </span>
+                        }
+                        @if ((delta.addedSymbols ?? []).length === 0 && (delta.removedSymbols ?? []).length === 0) {
+                          <span class="caption z-muted">—</span>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <div class="gv5-chip-list">
+                        @for (imp of (delta.addedImports ?? []).slice(0, 3); track 'ai-' + imp + $index) {
+                          <span class="gv5-token-pill gv5-token-pill--added caption">+{{ shortPath(imp) }}</span>
+                        }
+                        @for (imp of (delta.removedImports ?? []).slice(0, 3); track 'ri-' + imp + $index) {
+                          <span class="gv5-token-pill gv5-token-pill--removed caption">-{{ shortPath(imp) }}</span>
+                        }
+                        @if ((delta.addedImports ?? []).length > 3 || (delta.removedImports ?? []).length > 3) {
+                          <span class="caption z-muted">
+                            (+{{ formatInt((delta.addedImports ?? []).length) }} / -{{ formatInt((delta.removedImports ?? []).length) }})
+                          </span>
+                        }
+                        @if ((delta.addedImports ?? []).length === 0 && (delta.removedImports ?? []).length === 0) {
+                          <span class="caption z-muted">—</span>
+                        }
+                      </div>
+                    </td>
+                    <td zNum>{{ formatDecimal3(delta.pageRank) }}</td>
+                    <td>
+                      <button
+                        zBtn="ghost"
+                        size="sm"
+                        type="button"
+                        [attr.aria-label]="'Prüfen: ' + delta.file"
+                        (click)="$event.stopPropagation(); nodeSelected.emit(delta.file)"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        Prüfen
+                      </button>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      } @else if (!loadingGitDiff()) {
+        <z-empty-state title="Git-Architektur-Diff bereit">
+          Vergleiche den aktuellen Workspace-Graph mit einer beliebigen Git-Referenz (z. B. HEAD~1, HEAD~5 oder main), um Symbol-, Komplexitäts-, Zyklus- und API-Routen-Änderungen zu bewerten.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+</div>

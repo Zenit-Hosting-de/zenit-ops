@@ -1,0 +1,18 @@
+.git-hub-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.git-tab-body {
+  display: grid;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+  min-width: 0;
+}

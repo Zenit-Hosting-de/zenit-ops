@@ -29,7 +29,7 @@
     @let ws = state.selectedWorkspace()!;
 
     @if (loadError(); as err) {
-      <z-alert status="danger" title="Automationen konnten nicht geladen werden" icon="error">
+      <z-alert status="danger" role="alert" title="Automationen konnten nicht geladen werden" icon="error">
         {{ err }}
         <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="refresh()">
           Erneut laden

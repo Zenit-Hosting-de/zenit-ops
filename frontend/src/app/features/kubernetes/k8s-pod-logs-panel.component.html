@@ -1,0 +1,167 @@
+@let activePod = pod();
+<z-panel [title]="'Pod-Logs & Events — ' + activePod.namespace + '/' + activePod.name" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="podPhaseStatus(activePod.phase)" [dot]="true">{{ activePod.phase }}</z-badge>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="inspectPod('describe')"
+    >
+      Describe
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="inspectPod('yaml')"
+    >
+      YAML
+    </button>
+    <button
+      zBtn="danger"
+      size="sm"
+      type="button"
+      [loading]="deletingPodKey() === podKey(activePod)"
+      [disabled]="deletingPodKey() === podKey(activePod)"
+      (click)="deletePod.emit(activePod)"
+    >
+      @if (deletingPodKey() !== podKey(activePod)) {
+        <z-icon name="restart_alt" size="sm" />
+      }
+      Pod neu starten (Delete)
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingLogs()"
+      (click)="refreshLogs.emit(activePod)"
+    >
+      Logs aktualisieren
+    </button>
+    <button zBtn="ghost" size="sm" type="button" (click)="close.emit()">Schließen</button>
+  </div>
+
+  <div class="z-stack">
+    <div class="ops-form-row">
+      <z-field label="Container-Auswahl" for="k8s-container">
+        <z-select size="sm">
+          <select
+            id="k8s-container"
+            [ngModel]="selectedContainer()"
+            (ngModelChange)="containerChange.emit($event)"
+          >
+            <option value="">Alle Container (--all-containers)</option>
+            @for (c of activePod.containers ?? []; track c) {
+              <option [value]="c">{{ c }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Zeilen (Tail)" for="k8s-tail">
+        <z-select size="sm">
+          <select id="k8s-tail" [ngModel]="logTail()" (ngModelChange)="onTailSelect($event)">
+            <option [ngValue]="50">50 Zeilen</option>
+            <option [ngValue]="150">150 Zeilen</option>
+            <option [ngValue]="300">300 Zeilen</option>
+            <option [ngValue]="500">500 Zeilen</option>
+            <option [ngValue]="1000">1000 Zeilen</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Ziel-Workspace für KI-Debugging" for="k8s-debug-ws">
+        <z-select size="sm">
+          <select
+            id="k8s-debug-ws"
+            [ngModel]="debugWorkspaceId()"
+            (ngModelChange)="debugWorkspaceChange.emit($event)"
+          >
+            @if (workspaces().length === 0) {
+              <option value="">Kein Workspace registriert</option>
+            }
+            @for (ws of workspaces(); track ws.id) {
+              <option [value]="ws.id">{{ ws.name }} ({{ ws.group }})</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      @if (debugWorkspaceLayers().length > 0) {
+        <z-field label="Ebene / Repo (optional)" for="k8s-debug-layer">
+          <z-select size="sm">
+            <select
+              id="k8s-debug-layer"
+              [ngModel]="debugLayerId()"
+              (ngModelChange)="debugLayerChange.emit($event)"
+            >
+              <option value="">Gesamter Workspace</option>
+              @for (layer of debugWorkspaceLayers(); track layer.id) {
+                <option [value]="layer.id">{{ layer.name }} ({{ layer.role || layer.id }})</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      }
+    </div>
+
+    <div class="k8s-toolbar">
+      <div class="k8s-log-checks">
+        <z-checkbox
+          [checked]="logPrevious()"
+          (checkedChange)="previousChange.emit($event)"
+        >
+          --previous (Crash-Logs des vorherigen Containers)
+        </z-checkbox>
+      </div>
+
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="startingDebug()"
+        [disabled]="!debugWorkspaceId()"
+        (click)="debugPod.emit()"
+      >
+        @if (!startingDebug()) {
+          <z-icon name="bug_report" size="sm" />
+        }
+        Mit KI debuggen
+      </button>
+    </div>
+
+    @if (logError()) {
+      <z-alert status="warning" role="status" aria-live="polite" title="Pod-Logs konnten nicht geladen werden">
+        {{ logError() }}
+      </z-alert>
+    }
+
+    @if (podLogs(); as diag) {
+      <div class="z-stack">
+        <div>
+          <div class="caption z-muted">Pod-Events ({{ diag.namespace }}/{{ diag.pod }})</div>
+          <pre class="ops-pipe-log mono-sm">{{ diag.events || 'Keine Kubernetes-Events für diesen Pod gefunden.' }}</pre>
+        </div>
+
+        <div>
+          <div class="z-cluster k8s-logs-heading">
+            <span class="caption z-muted">
+              Container-Logs (letzte {{ logTail() }} Zeilen)
+            </span>
+            @if (diag.container || selectedContainer()) {
+              <z-badge status="info">
+                Container: {{ diag.container || selectedContainer() }}
+              </z-badge>
+            }
+            @if (diag.previous || logPrevious()) {
+              <z-badge status="warning">--previous (Crash-Logs)</z-badge>
+            }
+          </div>
+          <pre class="ops-code-box mono-sm">{{ diag.logs || 'Keine Log-Ausgabe vorhanden.' }}</pre>
+        </div>
+      </div>
+    }
+  </div>
+</z-panel>

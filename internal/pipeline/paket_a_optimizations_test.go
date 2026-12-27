@@ -39,10 +39,10 @@ func TestResolveExecutionModelWithSpec_AntigravityHonorsTier(t *testing.T) {
 
 func TestResolveAutoHealedHookWithBase_IncludesCommittedChanges(t *testing.T) {
 	repo := initTestGoGitRepo(t, map[string]string{
-		"go.mod":        "module example.com/app\n\ngo 1.22\n",
-		"pkg/a/a.go":    "package a\n",
-		"pkg/b/b.go":    "package b\n",
-		"pkg/c/c.go":    "package c\n",
+		"go.mod":     "module example.com/app\n\ngo 1.22\n",
+		"pkg/a/a.go": "package a\n",
+		"pkg/b/b.go": "package b\n",
+		"pkg/c/c.go": "package c\n",
 	})
 
 	runGit(t, repo, "checkout", "-b", "base-branch")

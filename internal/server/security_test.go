@@ -951,4 +951,3 @@ func TestSecurityPanicRecoveryNoLeakAndPostHeaderSafe(t *testing.T) {
 		t.Fatalf("panic-after corrupted body: got %q, want %q", rec2.Body.String(), "partial-ok")
 	}
 }
-

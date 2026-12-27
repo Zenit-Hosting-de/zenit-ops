@@ -98,7 +98,7 @@
     </z-metrics>
 
     @if (stateError(); as err) {
-      <z-alert status="danger" icon="error" title="API-Studio konnte nicht geladen werden">
+      <z-alert status="danger" role="alert" icon="error" title="API-Studio konnte nicht geladen werden">
         {{ err }}
       </z-alert>
     }
@@ -106,6 +106,8 @@
     @if (launchedDebugJob(); as debugJob) {
       <z-alert
         status="success"
+        role="status"
+        aria-live="polite"
         icon="rocket_launch"
         title="KI-Debugger in Mission Control gestartet"
       >

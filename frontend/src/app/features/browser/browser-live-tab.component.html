@@ -9,9 +9,10 @@
 
     <div class="z-stack">
       <div class="br-url-bar">
-        <z-field label="Ziel-URL">
+        <z-field label="Ziel-URL" for="br-live-target-url">
           <input
             zInput
+            id="br-live-target-url"
             type="url"
             placeholder="http://127.0.0.1:4200"
             [ngModel]="targetUrl()"
@@ -20,9 +21,10 @@
           />
         </z-field>
 
-        <z-field label="Viewport">
+        <z-field label="Viewport" for="br-live-viewport">
           <z-select>
             <select
+              id="br-live-viewport"
               aria-label="Viewport-Größe wählen"
               [ngModel]="viewportPreset()"
               (ngModelChange)="onViewportPresetChange($event)"
@@ -53,6 +55,7 @@
             type="button"
             class="br-chip mono-sm"
             [class.br-chip--active]="targetUrl().trim() === quickUrl"
+            [attr.aria-pressed]="targetUrl().trim() === quickUrl"
             (click)="quickUrlSelect.emit(quickUrl)"
           >
             {{ quickUrl }}
@@ -74,9 +77,10 @@
       <div class="br-action-grid">
         <!-- Click -->
         <div class="br-action-box">
-          <z-field label="CSS-Selektor oder Text">
+          <z-field label="CSS-Selektor oder Text" for="br-live-action-selector">
             <input
               zInput
+              id="br-live-action-selector"
               type="text"
               placeholder='z. B. button[type="submit"] oder Anmelden'
               [ngModel]="actionSelector()"
@@ -101,9 +105,10 @@
 
         <!-- Type -->
         <div class="br-action-box">
-          <z-field label="Text in gewählten Selektor tippen">
+          <z-field label="Text in gewählten Selektor tippen" for="br-live-type-text">
             <input
               zInput
+              id="br-live-type-text"
               type="text"
               placeholder="Text eingeben…"
               [ngModel]="typeText()"
@@ -134,9 +139,10 @@
 
         <!-- JS Eval -->
         <div class="br-action-box">
-          <z-field label="JavaScript-Ausdruck (Eval)">
+          <z-field label="JavaScript-Ausdruck (Eval)" for="br-live-eval-expr">
             <input
               zInput
+              id="br-live-eval-expr"
               type="text"
               placeholder="z. B. document.title"
               [ngModel]="evalExpression()"

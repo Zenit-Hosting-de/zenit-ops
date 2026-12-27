@@ -20,10 +20,20 @@ import {
 import { ForgeApiService } from '../../core/forge-api.service';
 import { DetectedForgeRepo, ForgeInstance } from '../../core/forge.models';
 import { WorkstationStateService } from '../../core/stream.service';
+import { extractError } from '../../core/utils/error.util';
 import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-studio.component';
+import {
+  ReleaseLayerOption,
+  buildReleaseLayerOptions,
+  parseReleaseQueryParams,
+  resolveActiveDetectedRepo,
+  resolveDetectedLayerId,
+  resolveInitialLayerId,
+} from './releases-ui.util';
 
 @Component({
   selector: 'app-releases',
+  standalone: true,
   imports: [
     FormsModule,
     RouterLink,
@@ -36,59 +46,8 @@ import { GitForgeReleaseStudioComponent } from '../git-forge/git-forge-release-s
     GitForgeReleaseStudioComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    <div class="ops-page">
-      <z-page-header
-        title="Release-Planung &amp; Publishing"
-        sub="Git-Tags, SemVer-Vorschläge, Conventional-Commits-Changelog, CHANGELOG.md &amp; 1-Klick GitHub-/GitLab-Release mit Token-Push"
-      >
-        @if (layerOptions().length > 0) {
-          <z-select>
-            <select
-              aria-label="Layer auswählen"
-              [ngModel]="selectedLayerId()"
-              (ngModelChange)="onLayerChange($event)"
-            >
-              @for (opt of layerOptions(); track opt.id) {
-                <option [value]="opt.id">{{ opt.label }}</option>
-              }
-            </select>
-          </z-select>
-        }
-
-        <a zBtn="secondary" size="sm" routerLink="/pipelines">
-          <z-icon name="account_tree" size="sm" />
-          Pipelines &amp; Deploy
-        </a>
-        <a zBtn="secondary" size="sm" routerLink="/git-forge">
-          <z-icon name="hub" size="sm" />
-          GitHub &amp; GitLab
-        </a>
-      </z-page-header>
-
-      @if (state.selectedWorkspace(); as ws) {
-        <app-git-forge-release-studio
-          [workspaceId]="ws.id"
-          [layerId]="selectedLayerId()"
-          [initialTag]="initialTag()"
-          [instances]="instances()"
-          [detected]="activeDetected()"
-        />
-      } @else {
-        <z-empty-state title="Kein Workspace gewählt">
-          Wähle in der Seitenleiste ein Git-Repository aus, um Git-Tags, SemVer-Vorschläge,
-          Changelog-Entwürfe und GitHub-/GitLab-Releases zu verwalten.
-          <div class="z-cluster" zEmptyAction>
-            <a zBtn="primary" routerLink="/repos">Repos verwalten</a>
-            <a zBtn="secondary" routerLink="/git-forge">
-              <z-icon name="hub" size="sm" />
-              GitHub &amp; GitLab
-            </a>
-          </div>
-        </z-empty-state>
-      }
-    </div>
-  `,
+  templateUrl: './releases.component.html',
+  styleUrl: './releases.component.css',
 })
 export class ReleasesComponent {
   readonly state = inject(WorkstationStateService);
@@ -102,49 +61,27 @@ export class ReleasesComponent {
   readonly initialTag = signal<string>('');
   private requestedLayerId = '';
 
-  readonly layerOptions = computed<Array<{ id: string; label: string }>>(() => {
-    const ws = this.state.selectedWorkspace();
-    const detected = this.detectedRepos();
+  readonly layerOptions = computed<ReleaseLayerOption[]>(() =>
+    buildReleaseLayerOptions(this.state.selectedWorkspace()?.layers, this.detectedRepos()),
+  );
 
-    if (ws?.layers && ws.layers.length > 0) {
-      return ws.layers.map((layer) => ({
-        id: layer.id,
-        label: layer.role ? `${layer.name} (${layer.role})` : layer.name,
-      }));
-    }
-
-    if (detected.length > 1) {
-      return detected.map((d) => ({
-        id: d.layerId ?? '',
-        label: d.layerName || d.layerId || d.fullPath || d.repoPath,
-      }));
-    }
-
-    return [];
-  });
-
-  readonly activeDetected = computed<DetectedForgeRepo | null>(() => {
-    const list = this.detectedRepos();
-    if (list.length === 0) return null;
-    const layerId = this.selectedLayerId();
-    if (layerId) {
-      return list.find((item) => item.layerId === layerId) ?? list[0];
-    }
-    return list[0];
-  });
+  readonly activeDetected = computed<DetectedForgeRepo | null>(() =>
+    resolveActiveDetectedRepo(this.detectedRepos(), this.selectedLayerId()),
+  );
 
   private instancesLoaded = false;
   private lastWorkspaceId = '';
 
   constructor() {
-    const qLayer = (this.route.snapshot.queryParamMap.get('layerId') ?? '').trim();
-    const qTag = (this.route.snapshot.queryParamMap.get('tag') ?? '').trim();
-    if (qLayer) {
-      this.requestedLayerId = qLayer;
-      this.selectedLayerId.set(qLayer);
+    const queryParams = parseReleaseQueryParams((name) =>
+      this.route.snapshot.queryParamMap.get(name),
+    );
+    if (queryParams.layerId) {
+      this.requestedLayerId = queryParams.layerId;
+      this.selectedLayerId.set(queryParams.layerId);
     }
-    if (qTag) {
-      this.initialTag.set(qTag);
+    if (queryParams.tag) {
+      this.initialTag.set(queryParams.tag);
     }
 
     effect(() => {
@@ -159,9 +96,7 @@ export class ReleasesComponent {
         return;
       }
       this.lastWorkspaceId = wsId;
-      const requested = this.requestedLayerId;
-      const hasRequested = !!requested && !!ws?.layers?.some((l) => l.id === requested);
-      this.selectedLayerId.set(hasRequested ? requested : (ws?.layers?.[0]?.id ?? ''));
+      this.selectedLayerId.set(resolveInitialLayerId(ws?.layers, this.requestedLayerId));
       this.detectedRepos.set([]);
 
       if (wsId) {
@@ -179,7 +114,7 @@ export class ReleasesComponent {
       const res = await this.forgeApi.listInstances();
       this.instances.set(res.instances ?? []);
     } catch (err: unknown) {
-      this.toast.error(this.extractError(err, 'Forge-Instanzen konnten nicht geladen werden.'));
+      this.toast.error(extractError(err, 'Forge-Instanzen konnten nicht geladen werden.'));
     }
   }
 
@@ -194,22 +129,15 @@ export class ReleasesComponent {
       this.detectedRepos.set(repos);
 
       const currentLayer = this.selectedLayerId();
-      if (
-        repos.length > 0 &&
-        (!currentLayer || !repos.some((r) => (r.layerId ?? '') === currentLayer))
-      ) {
-        this.selectedLayerId.set(repos[0].layerId ?? '');
+      const nextLayer = resolveDetectedLayerId(repos, currentLayer);
+      if (nextLayer !== currentLayer) {
+        this.selectedLayerId.set(nextLayer);
       }
     } catch (err: unknown) {
       if (this.state.selectedWorkspace()?.id !== workspaceId) {
         return;
       }
-      this.toast.error(this.extractError(err, 'Forge-Erkennung für den Workspace fehlgeschlagen.'));
+      this.toast.error(extractError(err, 'Forge-Erkennung für den Workspace fehlgeschlagen.'));
     }
-  }
-
-  private extractError(err: unknown, fallback: string): string {
-    const record = err as { error?: { error?: string; message?: string }; message?: string } | null;
-    return record?.error?.error || record?.error?.message || record?.message || fallback;
   }
 }

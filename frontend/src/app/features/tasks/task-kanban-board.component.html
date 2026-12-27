@@ -1,0 +1,61 @@
+<section class="task-board" cdkDropListGroup aria-label="Aufgaben und Tickets Board">
+  @for (col of columns; track col.status) {
+    @let colTasks = columnsTasks()[col.status];
+    <div class="task-col">
+      <div class="task-col__head">
+        <span class="title-sm" role="heading" aria-level="2">{{ col.label }}</span>
+        <z-badge [status]="col.badgeStatus">{{ colTasks.length }}</z-badge>
+      </div>
+
+      <div
+        class="task-col__list"
+        cdkDropList
+        [cdkDropListData]="col.status"
+        (cdkDropListDropped)="taskDrop.emit($event)"
+      >
+        @if (colTasks.length === 0) {
+          <p class="caption task-col__empty">
+            @if (hasActiveFilters()) {
+              Keine passenden Tickets in „{{ col.label }}“.
+            } @else {
+              Keine Tickets in „{{ col.label }}“ — Karte hier ablegen.
+            }
+          </p>
+        } @else {
+          @for (task of colTasks; track task.id) {
+            <article
+              cdkDrag
+              [cdkDragData]="task"
+              [cdkDragDisabled]="busyTaskId() === task.id"
+              [class]="priorityCardClass(task.priority)"
+              [class.task-card--editing]="editingTaskId() === task.id"
+              [attr.aria-label]="task.title"
+            >
+              <ng-template cdkDragPlaceholder>
+                <div class="task-card-placeholder"></div>
+              </ng-template>
+
+              <app-task-card
+                [task]="task"
+                [layers]="layers()"
+                [goals]="goals()"
+                [busyTaskId]="busyTaskId()"
+                [triagingTaskId]="triagingTaskId()"
+                [fixingTaskId]="fixingTaskId()"
+                [launchingTaskId]="launchingTaskId()"
+                [launchMode]="launchMode()"
+                (toggleAutoTriage)="toggleAutoTriage.emit($event)"
+                (moveTask)="moveTask.emit($event)"
+                (fixTask)="fixTask.emit($event)"
+                (triageTask)="triageTask.emit($event)"
+                (launchTask)="launchTask.emit($event)"
+                (editTask)="editTask.emit($event)"
+                (deleteTask)="deleteTask.emit($event)"
+              />
+            </article>
+          }
+        }
+      </div>
+    </div>
+  }
+</section>

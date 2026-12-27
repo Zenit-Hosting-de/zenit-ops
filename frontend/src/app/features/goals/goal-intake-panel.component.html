@@ -1,0 +1,231 @@
+<z-panel title="Neues Goal anlegen &amp; zerlegen" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">
+      {{ layers().length || 1 }} {{ (layers().length || 1) === 1 ? 'Repo' : 'Repos' }} im Workspace
+    </z-badge>
+    @if (goals().length > 0) {
+      <button zBtn="ghost" size="sm" type="button" (click)="closePanel.emit()">
+        <z-icon name="close" size="sm" />
+        Schließen
+      </button>
+    }
+  </div>
+
+  <form class="goal-form" (ngSubmit)="submitGoal.emit()">
+    <z-field label="Titel" for="goal-title">
+      <input
+        zInput
+        id="goal-title"
+        name="goalTitle"
+        [ngModel]="draft().title"
+        (ngModelChange)="draftChange.emit({ title: $event })"
+        required
+        placeholder="z. B. Multi-Tenant Billing v2 über UI-Lib, Backend &amp; Frontend umsetzen"
+      />
+    </z-field>
+
+    <z-field
+      label="Zielbeschreibung / Akzeptanzkriterien"
+      for="goal-description"
+      hint="Je klarer die Akzeptanzkriterien, desto präziser die Multi-Repo-Zerlegung."
+    >
+      <textarea
+        zInput
+        id="goal-description"
+        name="goalDescription"
+        rows="2"
+        [ngModel]="draft().description"
+        (ngModelChange)="draftChange.emit({ description: $event })"
+        placeholder="Beschreibe gewünschte API-Endpunkte, UI-Komponenten, Tests und Abnahmekriterien…"
+      ></textarea>
+    </z-field>
+
+    <div class="goal-form__grid">
+      <z-field label="Priorität" for="goal-priority">
+        <z-select>
+          <select
+            id="goal-priority"
+            name="goalPriority"
+            [ngModel]="draft().priority"
+            (ngModelChange)="onPriorityChange($event)"
+          >
+            <option value="critical">Kritisch</option>
+            <option value="high">Hoch</option>
+            <option value="medium">Mittel</option>
+            <option value="low">Niedrig</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Ziel-Release-Tag (optional)" for="goal-release-tag">
+        <input
+          zInput
+          [mono]="true"
+          id="goal-release-tag"
+          name="goalReleaseTag"
+          [ngModel]="draft().targetReleaseTag"
+          (ngModelChange)="draftChange.emit({ targetReleaseTag: $event })"
+          placeholder="z. B. v2.4.0"
+        />
+      </z-field>
+
+      <z-field label="Multi-Repo-Zerlegung" for="goal-decompose">
+        <z-select>
+          <select
+            id="goal-decompose"
+            name="goalDecompose"
+            [ngModel]="draft().autoDecompose"
+            (ngModelChange)="onDecomposeChange($event)"
+          >
+            <option value="instant">Sofort in Multi-Repo-Tickets zerlegen</option>
+            <option value="ai">KI-Planer</option>
+            <option value="none">Nur Goal anlegen</option>
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    <div class="goal-form__checks">
+      <z-checkbox
+        [checked]="draft().autoStart"
+        (checkedChange)="draftChange.emit({ autoStart: $event })"
+      >
+        Sofort starten (Autopilot)
+      </z-checkbox>
+      <z-checkbox
+        [checked]="draft().autoCreatePRs"
+        (checkedChange)="draftChange.emit({ autoCreatePRs: $event })"
+      >
+        Auto-PRs/MRs erstellen
+      </z-checkbox>
+      <z-checkbox
+        [checked]="draft().autoMergeToDevelop"
+        (checkedChange)="draftChange.emit({ autoMergeToDevelop: $event })"
+      >
+        Auto-Merge nach Verifier-PASS
+      </z-checkbox>
+    </div>
+
+    @if (draft().autoMergeToDevelop) {
+      <div class="goal-bulk-grid">
+        <z-field label="Ziel-Branch" for="goal-auto-merge-target">
+          <input
+            zInput
+            [mono]="true"
+            id="goal-auto-merge-target"
+            name="goalAutoMergeTargetBranch"
+            [ngModel]="draft().autoMergeTargetBranch"
+            (ngModelChange)="draftChange.emit({ autoMergeTargetBranch: $event })"
+            placeholder="z. B. develop"
+          />
+        </z-field>
+
+        <z-field label="Geschützte Branches (kommagetrennt)" for="goal-protected-branches">
+          <input
+            zInput
+            [mono]="true"
+            id="goal-protected-branches"
+            name="goalProtectedBranches"
+            [ngModel]="draft().protectedBranches"
+            (ngModelChange)="draftChange.emit({ protectedBranches: $event })"
+            placeholder="main, master, prod, production, release/*, hotfix/*"
+          />
+        </z-field>
+      </div>
+    }
+
+    <div class="z-cluster">
+      <button zBtn="primary" type="submit" [loading]="creatingGoal()">
+        <z-icon name="rocket_launch" size="sm" />
+        {{ draft().autoStart ? 'Goal erstellen &amp; starten' : 'Goal erstellen' }}
+      </button>
+    </div>
+  </form>
+
+  <div class="goal-bulk-section">
+    <z-disclosure
+      title="Schnell-Import (mehrere Tickets)"
+      [summary]="bulkImportSummary()"
+    >
+      <form class="goal-bulk-form" (ngSubmit)="submitBulkImport.emit()">
+        <z-field
+          label="Tickets (eine Zeile pro Ticket)"
+          for="bulk-tickets-input"
+          hint="Optionaler Layer-Prefix in eckigen Klammern, z. B. [backend] Fix auth timeout"
+        >
+          <textarea
+            zInput
+            [mono]="true"
+            id="bulk-tickets-input"
+            name="bulkTicketsText"
+            rows="4"
+            [ngModel]="bulkTicketsText()"
+            (ngModelChange)="bulkTicketsTextChange.emit($event)"
+            placeholder="[backend] Fix auth timeout&#10;[frontend] Filter-Leiste für Goals ergänzen&#10;Dokumentation aktualisieren"
+          ></textarea>
+        </z-field>
+
+        <div class="goal-bulk-grid">
+          <z-field label="Ziel-Goal" for="bulk-tickets-goal">
+            <z-select size="sm">
+              <select
+                id="bulk-tickets-goal"
+                name="bulkGoalId"
+                [ngModel]="bulkGoalId()"
+                (ngModelChange)="bulkGoalIdChange.emit($event)"
+              >
+                <option value="">Kein Goal (Standalone Backlog)</option>
+                @for (goal of goals(); track goal.id) {
+                  <option [value]="goal.id">{{ goal.title }}</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <z-field label="Priorität" for="bulk-tickets-priority">
+            <z-select size="sm">
+              <select
+                id="bulk-tickets-priority"
+                name="bulkPriority"
+                [ngModel]="bulkPriority()"
+                (ngModelChange)="onBulkPriorityChange($event)"
+              >
+                <option value="critical">Kritisch</option>
+                <option value="high">Hoch</option>
+                <option value="medium">Mittel</option>
+                <option value="low">Niedrig</option>
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="submit"
+            [loading]="importingBulk()"
+            [disabled]="importingBulk() || parsedBulkLines().length === 0"
+          >
+            <z-icon name="playlist_add" size="sm" />
+            Alle Tickets anlegen
+            @if (parsedBulkLines().length > 0) {
+              ({{ parsedBulkLines().length }})
+            }
+          </button>
+          @if (bulkTicketsText().trim().length > 0) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [disabled]="importingBulk()"
+              (click)="bulkTicketsTextChange.emit('')"
+            >
+              Leeren
+            </button>
+          }
+        </div>
+      </form>
+    </z-disclosure>
+  </div>
+</z-panel>

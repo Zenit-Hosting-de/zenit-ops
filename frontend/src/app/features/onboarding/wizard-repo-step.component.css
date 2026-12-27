@@ -1,0 +1,30 @@
+.wiz-express-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+}
+
+.wiz-express-card {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  align-content: space-between;
+}
+
+.wiz-stack-tight {
+  gap: var(--space-2);
+}
+
+.wiz-repo-meta {
+  gap: var(--space-1);
+  flex: 1;
+  min-width: 0;
+}
+
+.wiz-empty-copy {
+  margin: 0;
+}

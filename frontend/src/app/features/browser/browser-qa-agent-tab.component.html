@@ -45,9 +45,10 @@
 
       <div class="z-stack">
         <div class="ops-form-row">
-          <z-field label="Ziel-URL der Web-App">
+          <z-field label="Ziel-URL der Web-App" for="br-qa-url">
             <input
               zInput
+              id="br-qa-url"
               type="url"
               placeholder="http://127.0.0.1:4200"
               [ngModel]="qaUrl()"
@@ -56,9 +57,10 @@
           </z-field>
 
           @if (workspaceLayers().length > 0) {
-            <z-field label="Ziel-Layer (optional)">
+            <z-field label="Ziel-Layer (optional)" for="br-qa-layer">
               <z-select>
                 <select
+                  id="br-qa-layer"
                   aria-label="Ziel-Layer für den QA-Test-Agent auswählen"
                   [ngModel]="qaLayerId()"
                   (ngModelChange)="qaLayerIdChange.emit($event)"
@@ -84,6 +86,7 @@
                 type="button"
                 class="br-chip caption"
                 [class.br-chip--active]="qaFocus().trim() === chip"
+                [attr.aria-pressed]="qaFocus().trim() === chip"
                 (click)="applyFocusChip(chip)"
               >
                 {{ chip }}
@@ -93,10 +96,12 @@
 
           <z-field
             label="Test-Fokus &amp; Auftrag an den QA-Agent"
+            for="br-qa-focus"
             hint="Beschreibe konkrete User-Flows, Seiten oder bekannte Fehler. Bei Fehlern aus E2E-Tests wird dieser Bereich automatisch vorausgefüllt."
           >
             <textarea
               zInput
+              id="br-qa-focus"
               rows="4"
               placeholder="z. B. Prüfe alle Hauptseiten, Formulare und API-Aufrufe auf Console- oder Netzwerk-Fehler, behebe gefundene Bugs im Code und verifiziere den Fix im Browser."
               [ngModel]="qaFocus()"
@@ -107,9 +112,10 @@
 
         <!-- Provider / Model / Effort Override -->
         <div class="ops-form-row">
-          <z-field label="KI-Provider">
+          <z-field label="KI-Provider" for="br-qa-provider">
             <z-select>
               <select
+                id="br-qa-provider"
                 aria-label="KI-Provider für den QA-Agent auswählen"
                 [ngModel]="qaProvider()"
                 (ngModelChange)="onQaProviderChange($event)"
@@ -126,10 +132,11 @@
             </z-select>
           </z-field>
 
-          <z-field label="Modell (optional)">
+          <z-field label="Modell (optional)" for="br-qa-model">
             @if (qaAvailableModels().length > 0) {
               <z-select>
                 <select
+                  id="br-qa-model"
                   aria-label="Modell für den QA-Agent auswählen"
                   [ngModel]="qaModel()"
                   (ngModelChange)="qaModelChange.emit($event)"
@@ -148,6 +155,7 @@
             } @else {
               <input
                 zInput
+                id="br-qa-model"
                 type="text"
                 placeholder="z. B. gemini-4-neon"
                 [ngModel]="qaModel()"
@@ -156,9 +164,10 @@
             }
           </z-field>
 
-          <z-field label="Reasoning-Aufwand (Effort)">
+          <z-field label="Reasoning-Aufwand (Effort)" for="br-qa-effort">
             <z-select>
               <select
+                id="br-qa-effort"
                 aria-label="Effort-Stufe auswählen"
                 [ngModel]="qaEffort()"
                 (ngModelChange)="qaEffortChange.emit($event)"

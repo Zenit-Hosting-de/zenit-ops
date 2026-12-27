@@ -428,8 +428,8 @@ func RunGit(ctx context.Context, opts RunOptions, args ...string) (RunResult, er
 }
 
 var (
-	gitEmbeddedURLRe  = regexp.MustCompile(`(?i)\b(?:https?|ssh|git)://[^\s'"<>]+`)
-	gitAuthHeaderRe   = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s'"]+`)
+	gitEmbeddedURLRe = regexp.MustCompile(`(?i)\b(?:https?|ssh|git)://[^\s'"<>]+`)
+	gitAuthHeaderRe  = regexp.MustCompile(`(?i)(authorization\s*:\s*)(?:basic|bearer|token)\s+[^\s'"]+`)
 )
 
 // safeGitSubcmd returns a concise sanitized & redacted label for error messages,

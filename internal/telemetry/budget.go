@@ -30,8 +30,8 @@ type BudgetStatus struct {
 	WeeklyCostPercent  float64 `json:"weeklyCostPercent,omitempty"`
 	WeeklyPercent      float64 `json:"weeklyPercent"`
 	MaxPercent         float64 `json:"maxPercent"`
-	Warning            bool    `json:"warning"`                 // >= 75%
-	Paused             bool    `json:"paused"`                  // (>= 95% && AutoPauseAt95) || HardStopped
+	Warning            bool    `json:"warning"` // >= 75%
+	Paused             bool    `json:"paused"`  // (>= 95% && AutoPauseAt95) || HardStopped
 	AutoPauseAt95      bool    `json:"autoPauseAt95"`
 	HardStopAt100      bool    `json:"hardStopAt100,omitempty"` // whether >= 100% hard block is enabled
 	HardStopped        bool    `json:"hardStopped,omitempty"`   // >= 100% of a non-zero explicit limit && (AutoPauseAt95 || HardStopAt100)

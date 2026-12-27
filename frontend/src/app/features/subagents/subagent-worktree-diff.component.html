@@ -90,7 +90,7 @@
       Keine textuelle Diff-Ausgabe vorhanden (keine Änderungen oder nur binäre Dateien).
     </p>
   } @else {
-    <div class="sa-diff-viewer mono-sm" role="region" aria-label="Farbiger Unified Diff">
+    <div class="sa-diff-viewer mono-sm" role="region" aria-label="Farbiger Unified Diff" tabindex="0">
       @for (line of parsedDiffLines(); track line.index) {
         <div
           class="sa-diff-line"

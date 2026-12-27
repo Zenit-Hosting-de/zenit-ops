@@ -76,7 +76,7 @@
       </div>
 
       @if (current.triggerEvent || current.onSuccessTaskId || current.onFailureTaskId || current.notifyWebhookUrl) {
-        <div class="auto-flow-chain" aria-label="Workflow-Verkettung">
+        <div class="auto-flow-chain" role="group" aria-label="Workflow-Verkettung">
           <z-badge [status]="current.triggerEvent ? 'warning' : 'neutral'">
             Trigger: {{ current.triggerEvent ? getTriggerEventLabel(current.triggerEvent) : (current.cronExpr || ('alle ' + current.intervalMinutes + 'm')) }}
           </z-badge>
@@ -123,6 +123,7 @@
         zBtn="ghost"
         size="sm"
         type="button"
+        [attr.aria-label]="(editing() ? 'Schließen: ' : 'Bearbeiten: ') + current.name"
         (click)="editing() ? cancelEdit.emit() : startEdit.emit()"
       >
         <z-icon [name]="editing() ? 'close' : 'edit'" size="sm" />
@@ -133,6 +134,7 @@
         zBtn="secondary"
         size="sm"
         type="button"
+        [attr.aria-label]="'Jetzt ausführen: ' + current.name"
         [loading]="running()"
         [disabled]="running() || current.lastStatus === 'running'"
         (click)="runNow.emit()"
@@ -145,6 +147,7 @@
         zBtn="danger"
         size="sm"
         type="button"
+        [attr.aria-label]="'Löschen: ' + current.name"
         [loading]="deleting()"
         [disabled]="deleting()"
         (click)="deleteTask.emit()"

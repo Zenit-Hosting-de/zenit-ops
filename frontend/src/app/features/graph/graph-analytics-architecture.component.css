@@ -1,0 +1,146 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.ga-plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ga-scroll-list {
+  display: grid;
+  gap: var(--space-2);
+  max-height: calc(var(--space-9) * 3.8);
+  overflow-y: auto;
+}
+
+.ga-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.ga-card--clickable {
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ga-card--clickable:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-control);
+}
+
+.ga-card--danger {
+  border-left-color: var(--danger);
+}
+
+.ga-card--warning {
+  border-left-color: var(--warning);
+}
+
+.ga-card--info {
+  border-left-color: var(--info);
+}
+
+.ga-card-trigger {
+  display: grid;
+  gap: var(--space-2);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.ga-card-trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ga-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.ga-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.ga-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: 24px;
+  padding: var(--space-1) var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  cursor: pointer;
+  max-width: 100%;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ga-chip-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.ga-chip-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ga-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-block-size: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  word-break: break-word;
+  border-radius: var(--radius-sm);
+}
+
+.ga-link-btn:hover {
+  color: var(--accent-text);
+}
+
+.ga-link-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.ga-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ga-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-word;
+}

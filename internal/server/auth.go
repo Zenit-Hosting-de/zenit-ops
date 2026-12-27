@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const tokenAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // unambiguous 8-char code
@@ -213,7 +215,7 @@ func NewAuthenticator(dataDir string) (*Authenticator, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(tokenPath, []byte(tok+"\n"), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomicWithDir(tokenPath, []byte(tok+"\n"), 0o700, 0o600); err != nil {
 		return nil, err
 	}
 	return &Authenticator{

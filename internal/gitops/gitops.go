@@ -245,14 +245,19 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 	}
 	rangeArg := "HEAD"
 	if tag := strings.TrimSpace(sinceTag); tag != "" {
-		if strings.HasPrefix(tag, "-") || hbHasControlOrSpace(tag, false) {
+		if isInvalidSinceTag(tag) {
 			return nil, fmt.Errorf("invalid sinceTag %q", sinceTag)
 		}
 		rangeArg = fmt.Sprintf("%s..HEAD", tag)
 	}
 	out, err := runGit(ctx, repoPath, "log", fmt.Sprintf("-n%d", limit), "--pretty=format:%x1e%H%x1f%h%x1f%s%x1f%an%x1f%aI%x1f%b", rangeArg, "--")
 	if err != nil {
-		if strings.Contains(err.Error(), "does not have any commits yet") || strings.Contains(err.Error(), "unknown revision") {
+		errLower := strings.ToLower(err.Error())
+		// With "--" separating revision and pathspec, git reports "bad revision"
+		// instead of "unknown revision" for unborn HEAD and missing refs/tags.
+		if strings.Contains(errLower, "does not have any commits yet") ||
+			strings.Contains(errLower, "unknown revision") ||
+			strings.Contains(errLower, "bad revision") {
 			return []CommitInfo{}, nil
 		}
 		return nil, errors.New(err.Error())
@@ -278,6 +283,22 @@ func CommitsSince(ctx context.Context, repoPath, sinceTag string, limit int) ([]
 		return []CommitInfo{}, nil
 	}
 	return commits, nil
+}
+
+func isInvalidSinceTag(tag string) bool {
+	if len(tag) > 256 {
+		return true
+	}
+	if strings.HasPrefix(tag, "-") || strings.HasPrefix(tag, "~") || strings.HasPrefix(tag, "^") ||
+		strings.HasPrefix(tag, ".") || strings.HasPrefix(tag, "/") ||
+		strings.HasSuffix(tag, ".") || strings.HasSuffix(tag, "/") ||
+		strings.HasSuffix(tag, ".lock") ||
+		strings.Contains(tag, "..") || strings.Contains(tag, "//") ||
+		strings.Contains(tag, "/.") || strings.Contains(tag, "@{") ||
+		hbHasControlOrSpace(tag, false) || strings.ContainsAny(tag, "?*[\\;:") {
+		return true
+	}
+	return false
 }
 
 // BranchResult reports the outcome of EnsureFeatureBranch before an ephemeral pipeline session.

@@ -1,0 +1,7 @@
+.mc-tab-body {
+  padding-top: var(--space-3);
+}
+
+.mc-harness-editor {
+  min-height: 260px;
+}

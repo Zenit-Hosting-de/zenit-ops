@@ -32,14 +32,14 @@
       </div>
 
       @if (!env.kubeNamespace) {
-        <z-alert status="warning">
+        <z-alert status="warning" role="status" aria-live="polite">
           Kein Kubernetes-Namespace für diese Umgebung gesetzt. Trage im Tab „Übersicht &amp; Konfiguration“ einen Namespace (z. B. <code>prod</code>, <code>staging</code> oder <code>dev</code>) ein.
         </z-alert>
       }
 
       @if (k8sSnapshot(); as snap) {
         @if (snap.error) {
-          <z-alert status="danger">{{ snap.error }}</z-alert>
+          <z-alert status="danger" role="alert">{{ snap.error }}</z-alert>
         }
 
         <!-- Pods -->
@@ -128,9 +128,9 @@
                 </div>
 
                 @if (podLogsError()) {
-                  <z-alert status="danger">{{ podLogsError() }}</z-alert>
+                  <z-alert status="danger" role="alert">{{ podLogsError() }}</z-alert>
                 } @else if (podLogs()?.error) {
-                  <z-alert status="danger">{{ podLogs()!.error }}</z-alert>
+                  <z-alert status="danger" role="alert">{{ podLogs()!.error }}</z-alert>
                 }
 
                 @if (loadingPodLogs() && !podLogs()) {

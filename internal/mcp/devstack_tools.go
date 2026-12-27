@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -18,20 +17,24 @@ import (
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/devstack"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envarch"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/envvault"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/netguard"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/worktree"
 )
 
 const (
-	defaultServiceLogLimit = 100
-	maxServiceLogLimit     = 500
-	maxServiceLogFileBytes = 64 * 1024
+	defaultServiceLogLimit    = 100
+	maxServiceLogLimit        = 500
+	maxServiceLogFileBytes    = 64 * 1024
+	serviceHealthDialTimeout  = 2 * time.Second
+	serviceHealthMaxRedirects = 5
+	serviceHealthMaxBodyBytes = 4096
 )
 
-var serviceHealthMetadataPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("169.254.0.0/16"),     // IPv4 link-local & AWS/GCP/Azure IMDS
-	netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
-	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6 IMDS
-	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+var serviceHealthURLPolicy = netguard.URLPolicy{
+	LocalOnly:     true,
+	AllowLoopback: true,
+	BlockSelf:     true,
+	BlockMetadata: true,
 }
 
 type serviceStatusItem struct {
@@ -421,70 +424,31 @@ func ensureContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func normalizeHealthHost(host string) string {
-	h := strings.ToLower(strings.TrimSpace(host))
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	h = strings.TrimRight(h, ".")
-	return h
-}
-
-func isBlockedHealthMetadataAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return false
-	}
-	a := addr.Unmap()
-	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() {
-		return true
-	}
-	for _, pfx := range serviceHealthMetadataPrefixes {
-		if pfx.Contains(a) {
-			return true
-		}
-	}
-	return false
-}
-
-func isBlockedHealthMetadataHost(host string) bool {
-	h := normalizeHealthHost(host)
-	switch h {
-	case "metadata.google.internal", "metadata.goog", "metadata.internal", "instance-data", "169.254.169.254", "100.100.100.200", "fd00:ec2::254":
-		return true
-	}
-	if addr, err := netip.ParseAddr(h); err == nil {
-		return isBlockedHealthMetadataAddr(addr)
-	}
-	return false
-}
-
 func isStrictLoopbackHost(host string) bool {
-	h := normalizeHealthHost(host)
+	h := strings.ToLower(strings.TrimRight(strings.Trim(strings.TrimSpace(host), "[]"), "."))
 	switch h {
 	case "localhost", "127.0.0.1", "::1":
 		return true
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		return addr.Unmap().IsLoopback()
+		return addr.WithZone("").Unmap().IsLoopback()
 	}
 	return false
 }
 
 func (s *Server) validateServiceHealthURL(rawURL string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
-	parsedURL, err := url.Parse(trimmed)
-	if err != nil || parsedURL == nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-		return nil, fmt.Errorf("%q (erwartet http:// oder https://)", rawURL)
+	parsedURL, err := netguard.ValidateOutboundURL(trimmed, serviceHealthURLPolicy)
+	if err != nil {
+		return nil, err
 	}
-	host := normalizeHealthHost(parsedURL.Hostname())
-	if host == "" {
-		return nil, fmt.Errorf("%q: Host fehlt", rawURL)
-	}
-	if isBlockedHealthMetadataHost(host) {
-		return nil, fmt.Errorf("Host %q durch Cloud-Metadata-/Link-Local-SSRF-Schutz blockiert", host)
-	}
+	// Preserve Server.daemonURL self-SSRF checks alongside netguard's global listen-addr registry.
 	if err := s.checkSelfSSRF(trimmed); err != nil {
 		return nil, err
 	}
+	// netguard.ValidateOutboundURL defers non-literal hostname LocalOnly checks to dial time;
+	// reject non-loopback hostnames upfront without DNS lookups.
+	host := strings.ToLower(strings.TrimRight(strings.Trim(strings.TrimSpace(parsedURL.Hostname()), "[]"), "."))
 	if !isStrictLoopbackHost(host) {
 		return nil, fmt.Errorf("Host %q durch Loopback-SSRF-Schutz blockiert (nur localhost, 127.0.0.1 oder ::1 erlaubt)", host)
 	}
@@ -492,72 +456,37 @@ func (s *Server) validateServiceHealthURL(rawURL string) (*url.URL, error) {
 }
 
 func (s *Server) probeHTTPHealthDetailed(ctx context.Context, rawURL string) (ok bool, statusCode int, latencyMs int64, errMsg string) {
-	if _, err := s.validateServiceHealthURL(rawURL); err != nil {
+	trimmed := strings.TrimSpace(rawURL)
+	if _, err := s.validateServiceHealthURL(trimmed); err != nil {
 		return false, 0, 0, err.Error()
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	reqCtx := ensureContext(ctx)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, trimmed, nil)
 	if err != nil {
 		return false, 0, 0, err.Error()
 	}
 
-	dialer := &net.Dialer{Timeout: 2 * time.Second}
-	client := &http.Client{
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
-				host, port, splitErr := net.SplitHostPort(addr)
-				if splitErr != nil {
-					return nil, splitErr
-				}
-				normHost := normalizeHealthHost(host)
-				if isBlockedHealthMetadataHost(normHost) {
-					return nil, fmt.Errorf("Host %q durch Cloud-Metadata-SSRF-Schutz blockiert", normHost)
-				}
-				ips, lookupErr := net.DefaultResolver.LookupIPAddr(dialCtx, normHost)
-				if lookupErr != nil {
-					return nil, lookupErr
-				}
-				if len(ips) == 0 {
-					return nil, fmt.Errorf("keine IP-Adresse für %q gefunden", normHost)
-				}
-				var lastErr error
-				for _, ipAddr := range ips {
-					parsedIP, ok := netip.AddrFromSlice(ipAddr.IP)
-					if !ok {
-						continue
-					}
-					unmapped := parsedIP.Unmap()
-					if isBlockedHealthMetadataAddr(unmapped) {
-						return nil, fmt.Errorf("aufgelöste IP %s für %q durch Cloud-Metadata-SSRF-Schutz blockiert", unmapped.String(), normHost)
-					}
-					if !unmapped.IsLoopback() {
-						return nil, fmt.Errorf("aufgelöste IP %s für %q durch Loopback-SSRF-Schutz blockiert", unmapped.String(), normHost)
-					}
-					if selfErr := s.checkSelfSSRF("http://" + net.JoinHostPort(unmapped.String(), port)); selfErr != nil {
-						return nil, selfErr
-					}
-					conn, dialErr := dialer.DialContext(dialCtx, network, net.JoinHostPort(unmapped.String(), port))
-					if dialErr == nil {
-						return conn, nil
-					}
-					lastErr = dialErr
-				}
-				if lastErr != nil {
-					return nil, lastErr
-				}
-				return nil, fmt.Errorf("Verbindung zu %q fehlgeschlagen", addr)
-			},
-		},
-		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return fmt.Errorf("zu viele HTTP-Redirects (max. 5)")
+	client := netguard.NewHardenedHTTPClient(serviceHealthDialTimeout, serviceHealthMaxRedirects, serviceHealthURLPolicy)
+	if _, hasDeadline := reqCtx.Deadline(); hasDeadline {
+		// Preserve caller context deadlines (e.g. 3s in toolServiceLogs) while keeping the 2s dial timeout.
+		client.Timeout = 0
+	}
+	if tr, ok := client.Transport.(*http.Transport); ok {
+		tr.DisableKeepAlives = true
+		defer tr.CloseIdleConnections()
+	}
+	baseRedirect := client.CheckRedirect
+	client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
+		if baseRedirect != nil {
+			if rErr := baseRedirect(nextReq, via); rErr != nil {
+				return rErr
 			}
-			if _, vErr := s.validateServiceHealthURL(nextReq.URL.String()); vErr != nil {
-				return fmt.Errorf("Redirect blockiert: %v", vErr)
-			}
-			return nil
-		},
+		}
+		if _, vErr := s.validateServiceHealthURL(nextReq.URL.String()); vErr != nil {
+			return fmt.Errorf("Redirect blockiert: %v", vErr)
+		}
+		return nil
 	}
 
 	start := time.Now()
@@ -566,7 +495,7 @@ func (s *Server) probeHTTPHealthDetailed(ctx context.Context, rawURL string) (ok
 	if err != nil {
 		return false, 0, latencyMs, err.Error()
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, serviceHealthMaxBodyBytes))
 	_ = resp.Body.Close()
 
 	statusCode = resp.StatusCode
@@ -634,10 +563,10 @@ func (s *Server) readWorkspaceServiceLogFiles(matched *devstack.ServiceSpec, ser
 	}
 
 	type logFileCandidate struct {
-		absPath  string
-		relPath  string
-		modTime  time.Time
-		score    int
+		absPath string
+		relPath string
+		modTime time.Time
+		score   int
 	}
 
 	needleID := strings.ToLower(strings.TrimSpace(serviceID))

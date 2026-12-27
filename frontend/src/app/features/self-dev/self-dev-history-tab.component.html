@@ -89,6 +89,8 @@
       @if ((s.missingHarnessFiles ?? []).length > 0) {
         <z-alert
           status="warning"
+          role="status"
+          aria-live="polite"
           icon="folder_off"
           title="Fehlende .agent/-Harness-Dateien"
         >

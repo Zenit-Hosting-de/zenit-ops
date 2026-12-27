@@ -41,7 +41,7 @@
     @if (!isCreatingNew()) {
       @if (selectedEnvHealth(); as health) {
         @if (!health.ok || health.error) {
-          <z-alert status="danger">
+          <z-alert status="danger" role="alert">
             <div class="z-cluster env-row-between">
               <div class="z-cluster">
                 <strong>Health-Check fehlgeschlagen</strong>
@@ -190,6 +190,8 @@
             </z-select>
             <input
               zInput
+              id="env-k8s-ctx-input"
+              aria-label="Kubernetes Context manuell eingeben"
               type="text"
               [ngModel]="draft().kubeContext"
               (ngModelChange)="patch({ kubeContext: $event })"
@@ -214,6 +216,7 @@
             <z-select>
               <select
                 id="env-k8s-ns-select"
+                aria-label="Kubernetes Namespace auswählen"
                 [ngModel]="draft().kubeNamespace"
                 (ngModelChange)="patch({ kubeNamespace: $event })"
               >
@@ -270,6 +273,7 @@
                 size="sm"
                 type="button"
                 title="Verknüpfung entfernen"
+                aria-label="Verknüpfung entfernen"
                 (click)="linkRemove.emit(link.id)"
               >
                 <z-icon name="close" size="sm" />

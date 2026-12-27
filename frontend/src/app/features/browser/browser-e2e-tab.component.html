@@ -2,6 +2,8 @@
   @if (!workspace()) {
     <z-alert
       status="info"
+      role="status"
+      aria-live="polite"
       title="Projekt auswählen, um E2E-Tests auszuführen und zu speichern"
       icon="info"
     >
@@ -112,7 +114,7 @@
                   zBtn="ghost"
                   size="sm"
                   type="button"
-                  aria-label="Gespeichertes Szenario löschen"
+                  [attr.aria-label]="'Löschen: ' + sc.name"
                   [loading]="deletingScenarioId() === sc.id"
                   [disabled]="deletingScenarioId() === sc.id"
                   (click)="deleteSavedScenario(sc)"
@@ -276,9 +278,10 @@
 
     <div class="z-stack">
       <div class="ops-form-row">
-        <z-field label="Szenario-Name">
+        <z-field label="Szenario-Name" for="br-e2e-scenario-name">
           <input
             zInput
+            id="br-e2e-scenario-name"
             type="text"
             placeholder="z. B. Smoke-Test &amp; Zero-Error Audit"
             [ngModel]="scenarioName()"
@@ -286,9 +289,10 @@
           />
         </z-field>
 
-        <z-field label="Base-URL">
+        <z-field label="Base-URL" for="br-e2e-base-url">
           <input
             zInput
+            id="br-e2e-base-url"
             type="url"
             placeholder="http://127.0.0.1:4200"
             [ngModel]="scenarioBaseUrl()"
@@ -296,9 +300,10 @@
           />
         </z-field>
 
-        <z-field label="Viewport Breite (px)">
+        <z-field label="Viewport Breite (px)" for="br-e2e-viewport-width">
           <input
             zInput
+            id="br-e2e-viewport-width"
             type="number"
             min="320"
             max="3840"
@@ -307,9 +312,10 @@
           />
         </z-field>
 
-        <z-field label="Viewport Höhe (px)">
+        <z-field label="Viewport Höhe (px)" for="br-e2e-viewport-height">
           <input
             zInput
+            id="br-e2e-viewport-height"
             type="number"
             min="320"
             max="2160"
@@ -319,9 +325,10 @@
         </z-field>
       </div>
 
-      <z-field label="Beschreibung (optional)">
+      <z-field label="Beschreibung (optional)" for="br-e2e-scenario-desc">
         <input
           zInput
+          id="br-e2e-scenario-desc"
           size="sm"
           type="text"
           placeholder="Kurze Notiz zum Ablauf dieses E2E-Szenarios…"
@@ -353,7 +360,7 @@
                     size="sm"
                     type="button"
                     [disabled]="i === 0"
-                    aria-label="Schritt nach oben verschieben"
+                    [attr.aria-label]="'Schritt ' + (i + 1) + ' nach oben verschieben'"
                     (click)="moveStep(i, -1)"
                   >
                     <z-icon name="arrow_upward" size="sm" />
@@ -363,7 +370,7 @@
                     size="sm"
                     type="button"
                     [disabled]="i === scenarioSteps().length - 1"
-                    aria-label="Schritt nach unten verschieben"
+                    [attr.aria-label]="'Schritt ' + (i + 1) + ' nach unten verschieben'"
                     (click)="moveStep(i, 1)"
                   >
                     <z-icon name="arrow_downward" size="sm" />
@@ -372,7 +379,7 @@
                     zBtn="ghost"
                     size="sm"
                     type="button"
-                    aria-label="Schritt entfernen"
+                    [attr.aria-label]="'Schritt ' + (i + 1) + ' entfernen'"
                     (click)="removeStep(i)"
                   >
                     <z-icon name="delete" size="sm" />
@@ -381,9 +388,10 @@
               </div>
 
               <div class="br-step-fields">
-                <z-field label="Aktion">
+                <z-field label="Aktion" [for]="'br-e2e-step-action-' + i">
                   <z-select size="sm">
                     <select
+                      [id]="'br-e2e-step-action-' + i"
                       [attr.aria-label]="'Aktion für Schritt ' + (i + 1)"
                       [ngModel]="step.action"
                       (ngModelChange)="updateStep(i, { action: $event })"
@@ -395,9 +403,10 @@
                   </z-select>
                 </z-field>
 
-                <z-field label="Ziel (target)">
+                <z-field label="Ziel (target)" [for]="'br-e2e-step-target-' + i">
                   <input
                     zInput
+                    [id]="'br-e2e-step-target-' + i"
                     type="text"
                     [placeholder]="meta.targetPlaceholder"
                     [ngModel]="step.target ?? ''"
@@ -405,9 +414,10 @@
                   />
                 </z-field>
 
-                <z-field label="Wert (value)">
+                <z-field label="Wert (value)" [for]="'br-e2e-step-value-' + i">
                   <input
                     zInput
+                    [id]="'br-e2e-step-value-' + i"
                     type="text"
                     [placeholder]="meta.valuePlaceholder"
                     [ngModel]="step.value ?? ''"
@@ -415,9 +425,10 @@
                   />
                 </z-field>
 
-                <z-field label="Timeout (ms)">
+                <z-field label="Timeout (ms)" [for]="'br-e2e-step-timeout-' + i">
                   <input
                     zInput
+                    [id]="'br-e2e-step-timeout-' + i"
                     type="number"
                     min="0"
                     placeholder="5000"
@@ -559,12 +570,12 @@
                 <table zTable>
                   <thead>
                     <tr>
-                      <th>Schritt</th>
-                      <th>Aktion</th>
-                      <th>Ziel / Wert</th>
-                      <th>Status</th>
-                      <th>Ergebnis</th>
-                      <th>Dauer</th>
+                      <th scope="col">Schritt</th>
+                      <th scope="col">Aktion</th>
+                      <th scope="col">Ziel / Wert</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">Ergebnis</th>
+                      <th scope="col">Dauer</th>
                     </tr>
                   </thead>
                   <tbody>

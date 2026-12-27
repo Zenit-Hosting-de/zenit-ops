@@ -1,0 +1,357 @@
+<div class="gmp-shell">
+  <!-- 1. Workspace / Project Picker -->
+  <z-panel title="Multi-Projekt-Auswahl &amp; Cross-Repo Föderation" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info">
+        {{ selectedWorkspaceIds().length }} / {{ workspaces().length }} Workspaces gewählt
+      </z-badge>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [disabled]="workspaces().length === 0 || loadingGraph()"
+        (click)="connectAllWorkspaces()"
+      >
+        <z-icon name="select_all" size="sm" />
+        Alle Workspaces verbinden
+      </button>
+      @if (activeWorkspace()) {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="loadingGraph()"
+          (click)="loadActiveSolutionLayers()"
+        >
+          <z-icon name="layers" size="sm" />
+          Aktive Solution-Layer ({{ activeSolutionLayerCount() }})
+        </button>
+      }
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="loadingGraph()"
+        [disabled]="selectedWorkspaceIds().length === 0"
+        (click)="analyzeSelectedWorkspaces()"
+      >
+        <z-icon name="hub" size="sm" />
+        Multi-Projekt-Graph analysieren
+      </button>
+    </div>
+
+    <div class="z-stack">
+      @if (workspaces().length === 0) {
+        <z-empty-state title="Keine Workspaces registriert">
+          Füge zuerst mindestens ein Projekt hinzu, um Multi-Projekt-Graphen und Cross-Repo-Abhängigkeiten zu analysieren.
+        </z-empty-state>
+      } @else {
+        <span class="caption z-muted">
+          Wähle beliebige Projekte oder Repos aus, um ihre Code Knowledge Graphen zu vereinigen, Cross-Repo-API-Verbindungen, Paket-Imports und gemeinsame Contracts aufzudecken und projektübergreifenden Blast-Radius zu simulieren.
+        </span>
+
+        <div class="gmp-ws-grid" role="group" aria-label="Workspaces für Multi-Projekt-Graph">
+          @for (ws of workspaces(); track ws.id) {
+            <button
+              type="button"
+              class="gmp-ws-chip body-sm"
+              [class.gmp-ws-chip--selected]="isWorkspaceSelected(ws.id)"
+              [attr.aria-pressed]="isWorkspaceSelected(ws.id)"
+              (click)="toggleWorkspace(ws.id)"
+            >
+              <span class="gmp-ws-check" aria-hidden="true">
+                {{ isWorkspaceSelected(ws.id) ? '✓' : '' }}
+              </span>
+              <span>{{ ws.name }}</span>
+              @if (ws.group) {
+                <z-badge status="neutral">{{ ws.group }}</z-badge>
+              }
+              @if ((ws.layers ?? []).length > 0) {
+                <z-badge status="info">{{ (ws.layers ?? []).length }} Layer</z-badge>
+              }
+            </button>
+          }
+        </div>
+      }
+
+      @if (graphError(); as err) {
+        <z-alert status="danger" title="Multi-Projekt-Graph konnte nicht erstellt werden" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+    </div>
+  </z-panel>
+
+  @if (loadingGraph() && !multiGraph()) {
+    <z-panel title="Multi-Projekt-Graph wird aufgebaut…" headingLevel="2">
+      <p class="body-sm gmp-muted-p" role="status" aria-live="polite">
+        Lade und vereinige Graphen, berechne einheitlichen PageRank, Architektur-Metriken, Projekt-Matrix und Cross-Projekt-API-Verbindungen…
+      </p>
+    </z-panel>
+  } @else if (multiGraph(); as fed) {
+    @let uh = unifiedHealth();
+    <!-- 2. Unified KPI Strip -->
+    <z-panel [title]="'Unified Multi-Projekt-Übersicht — ' + fed.workspaceName" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        @if (uh; as h) {
+          <z-badge [status]="healthBadgeStatus(h.score)" [dot]="true">
+            Unified Health: {{ h.score }}/100 (Note {{ h.grade }})
+          </z-badge>
+        }
+        @if (fed.apiConnections?.summary; as apiSum) {
+          <z-badge [status]="gradeBadgeStatus(apiSum.healthGrade)" [dot]="true">
+            API-Coverage: {{ formatInt(apiSum.coveragePercent) }}&nbsp;% (Note {{ apiSum.healthGrade }})
+          </z-badge>
+        }
+        <span class="caption z-muted">Stand: {{ formatTimestamp(fed.generatedAt) }}</span>
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Projekte / Layer"
+            [value]="formatInt(fed.layerCount)"
+            [sub]="formatInt(fed.totalFiles) + ' Dateien gesamt'"
+          />
+          <z-metric
+            label="Knoten gesamt"
+            [value]="formatInt(fed.totalNodes)"
+            sub="Namespaced Unified Graph"
+          />
+          <z-metric
+            label="Kanten gesamt"
+            [value]="formatInt(fed.totalEdges)"
+            sub="Intra- &amp; Cross-Projekt"
+          />
+          <z-metric
+            label="Cross-Project-Links"
+            [value]="formatInt((fed.crossLayerLinks ?? []).length)"
+            [sub]="crossLinkBreakdownLabel()"
+          />
+          <z-metric
+            label="Unified Health"
+            [value]="uh ? uh.grade + ' (' + formatInt(uh.score) + ')' : '—'"
+            [percent]="uh ? clampPercent(uh.score) : undefined"
+            [sub]="unifiedCycleLabel()"
+          />
+          <z-metric
+            label="API-Coverage"
+            [value]="fed.apiConnections ? formatInt(fed.apiConnections.summary.coveragePercent) : '—'"
+            [unit]="fed.apiConnections ? '%' : ''"
+            [percent]="fed.apiConnections ? clampPercent(fed.apiConnections.summary.coveragePercent) : null"
+            [sub]="apiSummarySubLabel()"
+          />
+        </z-metrics>
+
+        <!-- Included Layers / Projects Overview -->
+        @if (layerGraphs().length > 0) {
+          <div class="gmp-layer-strip">
+            @for (lg of layerGraphs(); track lg.layerId || lg.rootPath) {
+              <article class="gmp-layer-card" [attr.aria-label]="lg.layerName || lg.layerId">
+                <div class="gmp-row-head">
+                  <span class="title-sm gmp-break">{{ lg.layerName || lg.layerId }}</span>
+                  @if (lg.analytics) {
+                    <z-badge [status]="healthBadgeStatus(lg.analytics.healthScore)">
+                      {{ lg.analytics.healthGrade }} · {{ lg.analytics.healthScore }}
+                    </z-badge>
+                  }
+                </div>
+                <span class="caption z-mono z-muted">{{ lg.layerId || 'root' }}</span>
+                <div class="z-cluster caption z-muted">
+                  <span>{{ formatInt(lg.fileCount) }} Dateien</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{{ formatInt(lg.nodeCount) }} Knoten</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{{ formatInt(lg.edgeCount) }} Kanten</span>
+                </div>
+              </article>
+            }
+          </div>
+        }
+      </div>
+    </z-panel>
+
+    <!-- 3. Interactive Project Dependency Matrix -->
+    <app-graph-mp-matrix
+      [multiGraph]="fed"
+      [layerGraphs]="layerGraphs()"
+      [projectMatrix]="projectMatrix()"
+      [matrixLookup]="matrixLookup()"
+      [expandedPairs]="expandedPairs()"
+      (togglePair)="toggleMatrixPair($event)"
+      (simulateTarget)="setImpactTargetAndSimulate($event)"
+    />
+
+    <!-- 4. Unified Interactive Graph Canvas -->
+    @if (fed.unified) {
+      <z-panel title="Unified Multi-Projekt Graph-Canvas" headingLevel="2">
+        <div class="z-cluster" zPanelActions>
+          @if (impactSeedIds().length > 0 || impactAffectedIds().length > 0) {
+            <z-badge status="warning" [dot]="true">
+              Blast-Radius aktiv: {{ impactSeedIds().length }} Seeds · {{ impactAffectedIds().length }} betroffen
+            </z-badge>
+            <button zBtn="ghost" size="sm" type="button" (click)="clearImpactHighlights()">
+              Markierung leeren
+            </button>
+          }
+          <z-badge status="neutral">
+            {{ formatInt(filteredUnifiedGraph()?.nodeCount ?? 0) }} Knoten · {{ formatInt(filteredUnifiedGraph()?.edgeCount ?? 0) }} Kanten
+          </z-badge>
+        </div>
+
+        <div class="z-stack">
+          <!-- Project & Edge Relation Filter Bar -->
+          <div class="gmp-canvas-controls">
+            <div class="gmp-row-head">
+              <div class="gmp-chip-list" role="group" aria-label="Projekte im Canvas filtern">
+                <span class="caption z-muted">Projekte:</span>
+                <button
+                  type="button"
+                  class="gmp-filter-chip caption"
+                  [class.gmp-filter-chip--active]="visibleLayers().size === 0"
+                  [attr.aria-pressed]="visibleLayers().size === 0"
+                  (click)="resetCanvasLayerFilter()"
+                >
+                  Alle ({{ layerGraphs().length }})
+                </button>
+                @for (lg of layerGraphs(); track lg.layerId || lg.rootPath) {
+                  <button
+                    type="button"
+                    class="gmp-filter-chip caption"
+                    [class.gmp-filter-chip--active]="isCanvasLayerActive(lg.layerId || '')"
+                    [attr.aria-pressed]="isCanvasLayerActive(lg.layerId || '')"
+                    (click)="toggleCanvasLayer(lg.layerId || '')"
+                  >
+                    {{ lg.layerName || lg.layerId }}
+                  </button>
+                }
+              </div>
+
+              <z-checkbox
+                [checked]="crossProjectEdgesOnly()"
+                (checkedChange)="crossProjectEdgesOnly.set($event)"
+              >
+                Nur Cross-Projekt-Kanten
+              </z-checkbox>
+            </div>
+
+            <div class="gmp-chip-list" role="group" aria-label="Kanten-Relationen filtern">
+              <span class="caption z-muted">Relation:</span>
+              @for (chip of edgeFilterChips; track chip.value) {
+                <button
+                  type="button"
+                  class="gmp-filter-chip caption"
+                  [class.gmp-filter-chip--active]="edgeFilter() === chip.value"
+                  [attr.aria-pressed]="edgeFilter() === chip.value"
+                  (click)="edgeFilter.set(chip.value)"
+                >
+                  {{ chip.label }}
+                </button>
+              }
+            </div>
+          </div>
+
+          @if (selectedCanvasNode(); as selNode) {
+            <div class="gmp-selected-bar" role="region" aria-label="Ausgewählter Knoten">
+              <div class="z-cluster">
+                <z-badge status="info">{{ extractLayerPrefix(selNode.id) || 'unified' }}</z-badge>
+                <span class="mono-sm gmp-break">{{ stripLayerPrefix(selNode.id) }}</span>
+                <z-badge status="neutral">{{ selNode.kind }}</z-badge>
+                <span class="caption z-muted">Grad {{ selNode.degree }}</span>
+              </div>
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  (click)="setImpactTargetAndSimulate(selNode.id)"
+                >
+                  <z-icon name="bolt" size="sm" />
+                  Blast-Radius simulieren
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  (click)="selectedCanvasNode.set(null)"
+                >
+                  Schließen
+                </button>
+              </div>
+            </div>
+          }
+
+          <app-graph-canvas
+            [graph]="filteredUnifiedGraph()"
+            [selectedNodeId]="selectedCanvasNode()?.id ?? null"
+            [seedNodeIds]="impactSeedIds()"
+            [highlightedNodeIds]="impactAffectedIds()"
+            (nodeSelected)="onCanvasNodeSelected($event)"
+          />
+        </div>
+      </z-panel>
+    }
+
+    <!-- 5. Embedded Cross-Project API Map Preview -->
+    @if (fed.apiConnections; as crossApi) {
+      <z-panel title="Cross-Projekt API-Verbindungen (Vorschau)" headingLevel="2">
+        <div class="z-cluster" zPanelActions>
+          <z-badge [status]="gradeBadgeStatus(crossApi.summary.healthGrade)" [dot]="true">
+            Note {{ crossApi.summary.healthGrade }} · {{ formatInt(crossApi.summary.coveragePercent) }}&nbsp;%
+          </z-badge>
+          <z-badge status="info">
+            {{ formatInt(crossApi.summary.totalEndpoints) }} Endpoints · {{ formatInt(crossApi.summary.crossRepoConnections) }} Cross-Repo
+          </z-badge>
+          @if (crossApi.summary.methodMismatchCount > 0) {
+            <z-badge status="danger">
+              {{ formatInt(crossApi.summary.methodMismatchCount) }} Method-Mismatches
+            </z-badge>
+          }
+          <button
+            [zBtn]="showEmbeddedApiMap() ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            [attr.aria-expanded]="showEmbeddedApiMap()"
+            [attr.aria-controls]="showEmbeddedApiMap() ? 'gmp-embedded-api-map' : null"
+            (click)="showEmbeddedApiMap.update(v => !v)"
+          >
+            <z-icon [name]="showEmbeddedApiMap() ? 'visibility_off' : 'visibility'" size="sm" />
+            {{ showEmbeddedApiMap() ? 'API-Map ausblenden' : 'Cross-Projekt API-Map öffnen' }}
+          </button>
+        </div>
+
+        @if (showEmbeddedApiMap()) {
+          <app-graph-api-connections
+            id="gmp-embedded-api-map"
+            [workspaceId]="activeWorkspaceId()"
+            [embeddedData]="crossApi"
+            (inspectNode)="onApiMapNodeSelected($event)"
+          />
+        } @else {
+          <p class="body-sm gmp-muted-p">
+            {{ crossApi.summary.summary }} Klicke rechts auf „Cross-Projekt API-Map öffnen“, um das interaktive 3-Tier API-Flussdiagramm über alle ausgewählten Projekte anzuzeigen.
+          </p>
+        }
+      </z-panel>
+    }
+
+    <!-- 6. Cross-Project Blast Radius Simulator -->
+    <app-graph-mp-impact
+      [impactTarget]="impactTargetInput"
+      [impactMaxDepth]="impactMaxDepth()"
+      [simulatingImpact]="simulatingImpact()"
+      [impactError]="impactError()"
+      [impactReport]="impactReport()"
+      [impactTargetSuggestions]="impactTargetSuggestions()"
+      [quickImpactPills]="quickImpactPills()"
+      [impactProjectGroups]="impactProjectGroups()"
+      [crossProjectRippleCount]="crossProjectRippleCount()"
+      (impactTargetChange)="impactTargetInput = $event"
+      (impactMaxDepthChange)="onImpactDepthChange($event)"
+      (runSimulation)="runImpactSimulation()"
+      (simulateTarget)="setImpactTargetAndSimulate($event)"
+      (highlightOnCanvas)="highlightImpactOnCanvas($event)"
+      (copyCommand)="copyText($event, 'Befehl')"
+    />
+  }
+</div>

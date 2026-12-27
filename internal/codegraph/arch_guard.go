@@ -225,13 +225,13 @@ func EvaluateArchRules(rootPath string, g *CodeGraphSummary, overrideRules []Arc
 
 	// Build lightweight graph indexes once so all rules evaluate in <2ms.
 	var (
-		nodeMap       map[string]GraphNode
-		fileNodes     []GraphNode
-		structOutCnt  map[string]int
-		totalDeg      map[string]int
-		hasTestsEdge  map[string]bool
-		cycles        []DependencyCycle
-		cyclesLoaded  bool
+		nodeMap      map[string]GraphNode
+		fileNodes    []GraphNode
+		structOutCnt map[string]int
+		totalDeg     map[string]int
+		hasTestsEdge map[string]bool
+		cycles       []DependencyCycle
+		cyclesLoaded bool
 	)
 
 	if g != nil {

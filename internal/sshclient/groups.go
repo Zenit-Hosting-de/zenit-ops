@@ -1,7 +1,6 @@
 package sshclient
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -387,6 +386,9 @@ func CheckGroupCommandAllowed(g SSHGroup, command string) error {
 	if cmd == "" {
 		return errors.New("command is required")
 	}
+	if strings.ContainsRune(cmd, 0) {
+		return errors.New("SSH-Befehl enthält ungültige NUL-Bytes")
+	}
 	lower := strings.ToLower(cmd)
 
 	for _, blk := range defaultBlockedSSHPatterns {
@@ -649,7 +651,7 @@ func (s *Store) TestHost(ctx context.Context, hostID string) ExecResult {
 }
 
 // ExecOnHost runs a non-interactive SSH command on a single host using key-based authentication
-// (with SSH_AUTH_SOCK agent fallback).
+// (with SSH_AUTH_SOCK agent fallback), capping stdout to 2 MiB and stderr to 128 KiB.
 func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResult {
 	start := time.Now()
 	host, ok := s.Get(hostID)
@@ -662,6 +664,17 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 		HostName: host.Name,
 		Address:  fmt.Sprintf("%s@%s", host.User, addr),
 		Command:  command,
+	}
+	if strings.ContainsRune(command, 0) {
+		res.Error = "SSH-Befehl enthält ungültige NUL-Bytes"
+		return res
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		res.Error = "Zeitüberschreitung oder abgebrochen"
+		return res
 	}
 
 	client, err := s.dialHost(ctx, host)
@@ -680,31 +693,35 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 	}
 	defer session.Close()
 
-	var stdout, stderr bytes.Buffer
-	session.Stdout = &stdout
-	session.Stderr = &stderr
+	stdoutBuf := &limitedBuffer{limit: maxRemoteStdoutBytes}
+	stderrBuf := &limitedBuffer{limit: maxRemoteStderrBytes}
+	session.Stdout = stdoutBuf
+	session.Stderr = stderrBuf
+
+	if err := session.Start(command); err != nil {
+		res.LatencyMs = time.Since(start).Milliseconds()
+		res.Output = joinCommandOutput(stdoutBuf.String(), stderrBuf.String())
+		res.Error = err.Error()
+		return res
+	}
 
 	doneCh := make(chan error, 1)
 	go func() {
-		doneCh <- session.Run(command)
+		doneCh <- session.Wait()
 	}()
 
 	select {
 	case <-ctx.Done():
 		_ = session.Signal(ssh.SIGKILL)
+		_ = session.Close()
+		_ = client.Close()
+		<-doneCh
 		res.LatencyMs = time.Since(start).Milliseconds()
 		res.Error = "Zeitüberschreitung oder abgebrochen"
 		return res
 	case runErr := <-doneCh:
 		res.LatencyMs = time.Since(start).Milliseconds()
-		combined := strings.TrimSpace(stdout.String())
-		if stderr.Len() > 0 {
-			if combined != "" {
-				combined += "\n"
-			}
-			combined += strings.TrimSpace(stderr.String())
-		}
-		res.Output = combined
+		res.Output = joinCommandOutput(stdoutBuf.String(), stderrBuf.String())
 		if runErr != nil {
 			res.OK = false
 			res.Error = runErr.Error()
@@ -713,6 +730,18 @@ func (s *Store) ExecOnHost(ctx context.Context, hostID, command string) ExecResu
 		res.OK = true
 		return res
 	}
+}
+
+func joinCommandOutput(stdout, stderr string) string {
+	combined := strings.TrimSpace(stdout)
+	stderrTrimmed := strings.TrimSpace(stderr)
+	if stderrTrimmed != "" {
+		if combined != "" {
+			combined += "\n"
+		}
+		combined += stderrTrimmed
+	}
+	return combined
 }
 
 // ExecOnGroup runs a command in parallel across all hosts (or one specific host) of an SSH group,

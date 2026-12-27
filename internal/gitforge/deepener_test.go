@@ -20,11 +20,11 @@ func TestGitHubClient_ReviewWorkflowAndCIControl(t *testing.T) {
 	const token = "ghp_review_workflow_test_token"
 
 	var (
-		gotReviewEvent   string
-		gotReviewInline  int
-		gotIssueState    string
-		gotAssignees     []string
-		gotCancelCalled  bool
+		gotReviewEvent  string
+		gotReviewInline int
+		gotIssueState   string
+		gotAssignees    []string
+		gotCancelCalled bool
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -250,12 +250,12 @@ func TestGitLabClient_ReviewWorkflowFallbackAndCIControl(t *testing.T) {
 	const prefix = "/api/v4/projects/" + encoded
 
 	var (
-		gotApprove        bool
-		gotDiscussion     bool
-		gotStateEvent     string
-		gotJobsPerPage    string
-		gotCancelCalled   bool
-		diffsReturn404    = true
+		gotApprove      bool
+		gotDiscussion   bool
+		gotStateEvent   string
+		gotJobsPerPage  string
+		gotCancelCalled bool
+		diffsReturn404  = true
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

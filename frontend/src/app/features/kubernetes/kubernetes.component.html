@@ -1,0 +1,372 @@
+<div class="ops-page">
+  <z-page-header
+    title="Kubernetes &amp; Workloads"
+    sub="Kontext-Wechsler, Pods &amp; Crash-Logs (--previous), Deployments (Rollout Restart &amp; Scale), Services, Ingresses &amp; Describe/YAML-Inspektor"
+  >
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="isRefreshing()"
+      (click)="refreshAll()"
+    >
+      @if (!isRefreshing()) {
+        <z-icon name="refresh" size="sm" />
+      }
+      Aktualisieren
+    </button>
+  </z-page-header>
+
+  @if (overview(); as ov) {
+    <!-- Kompakte Cluster- & Kontext-Steuerleiste -->
+    <section class="k8s-control-bar" aria-label="Cluster- und Kontext-Steuerleiste">
+      <div class="k8s-control-bar__status">
+        @if (ov.transport === 'ssh' && ov.sshHostId) {
+          <z-badge status="info" [dot]="true">SSH: {{ ov.sshHostName || ov.sshHostId }}</z-badge>
+        } @else {
+          <z-badge status="neutral" [dot]="true">Transport: Lokal</z-badge>
+        }
+        @if (ov.kubeconfigFound) {
+          <z-badge status="success" [dot]="true">kubeconfig</z-badge>
+        } @else {
+          <z-badge status="warning" [dot]="true">keine kubeconfig</z-badge>
+        }
+        @if (ov.kubectlAvailable) {
+          <z-badge status="success" [dot]="true">kubectl</z-badge>
+          @if (ov.kubectlVersion) {
+            <span class="caption z-subtle z-mono">{{ ov.kubectlVersion }}</span>
+          }
+        } @else {
+          <z-badge status="neutral" [dot]="true">kubectl nicht im PATH</z-badge>
+        }
+        @if (ov.kubeconfigPath) {
+          <span class="caption z-muted z-mono">{{ ov.kubeconfigPath }}</span>
+        }
+        @if (switchingTransport()) {
+          <z-badge status="info" [dot]="true">Wechsle Transport…</z-badge>
+        }
+        @if (switchingContext(); as swCtx) {
+          <z-badge status="info" [dot]="true">Wechsle zu {{ swCtx }}…</z-badge>
+        }
+      </div>
+
+      <div class="k8s-control-bar__row">
+        <div class="k8s-control-field">
+          <z-field label="Transport" for="k8s-transport-select">
+            <z-select size="sm">
+              <select
+                id="k8s-transport-select"
+                name="k8sTransport"
+                [disabled]="switchingTransport()"
+                [ngModel]="selectedSSHHostId()"
+                (ngModelChange)="switchTransport($event)"
+              >
+                <option value="">Lokal (lokales kubectl)</option>
+                @for (h of sshHosts(); track h.id) {
+                  <option [value]="h.id">SSH · {{ h.name }} ({{ h.user }}@{{ h.host }})</option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+        </div>
+
+        @if (ov.kubectlAvailable && ov.contexts.length > 0) {
+          <div class="k8s-control-field">
+            <z-field label="Kontext" for="k8s-ctx-switcher">
+              <z-select size="sm">
+                <select
+                  id="k8s-ctx-switcher"
+                  name="k8sContext"
+                  [disabled]="!!switchingContext()"
+                  [ngModel]="selectedContext()"
+                  (ngModelChange)="switchContext($event)"
+                >
+                  @for (ctx of ov.contexts; track ctx.name) {
+                    <option [value]="ctx.name">
+                      {{ ctx.name }}{{ ctx.current ? ' (aktiv)' : '' }} — {{ ctx.cluster }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+        }
+
+        @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+          <div class="k8s-control-field">
+            <z-field label="Namespace" for="k8s-ns">
+              <z-select size="sm">
+                <select
+                  id="k8s-ns"
+                  [ngModel]="selectedNamespace()"
+                  (ngModelChange)="onNamespaceChange($event)"
+                >
+                  <option value="_all">Alle Namespaces</option>
+                  @for (ns of namespaces(); track ns) {
+                    <option [value]="ns">{{ ns }}</option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+        }
+
+        <div class="k8s-control-bar__actions">
+          @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="toggleCreateNamespace()"
+            >
+              <z-icon name="add" size="sm" />
+              Namespace
+            </button>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [attr.aria-expanded]="showContextsTable()"
+            (click)="toggleContextsTable()"
+          >
+            <z-icon [name]="showContextsTable() ? 'expand_less' : 'expand_more'" size="sm" />
+            Cluster &amp; Kontexte ({{ ov.contexts.length }})
+          </button>
+        </div>
+      </div>
+
+      @if (showCreateNamespace()) {
+        <div class="k8s-ns-create-row">
+          <div class="k8s-ns-create-field">
+            <z-field label="Neuer Namespace (DNS-1123, z. B. sandbox oder dev-test)" for="k8s-new-ns">
+              <input
+                zInput
+                id="k8s-new-ns"
+                type="text"
+                placeholder="z. B. sandbox oder dev-test"
+                [ngModel]="newNamespaceName()"
+                (ngModelChange)="newNamespaceName.set($event)"
+                (keydown.enter)="createNamespace()"
+              />
+            </z-field>
+          </div>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="creatingNamespace()"
+            [disabled]="!newNamespaceName().trim()"
+            (click)="createNamespace()"
+          >
+            Anlegen &amp; auswählen
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="showCreateNamespace.set(false)"
+          >
+            Abbrechen
+          </button>
+        </div>
+      }
+    </section>
+
+    @if (ov.error) {
+      <z-alert status="danger" role="alert" title="Fehler beim Lesen der kubeconfig">
+        {{ ov.error }}
+      </z-alert>
+    }
+
+    <!-- Collapsible Available Contexts Table -->
+    @if (showContextsTable()) {
+      <z-panel title="Verfügbare Cluster &amp; Kontexte" headingLevel="2">
+        <z-table-container ariaLabel="Kubernetes Kontexte">
+          <table zTable>
+            <thead>
+              <tr>
+                <th scope="col">Kontext</th>
+                <th scope="col">Cluster</th>
+                <th scope="col">API-Server</th>
+                <th scope="col">Standard-Namespace</th>
+                <th scope="col">Status</th>
+                <th scope="col">Aktion</th>
+              </tr>
+            </thead>
+            <tbody>
+              @if (ov.contexts.length === 0) {
+                <tr>
+                  <td colspan="6" class="z-muted">Keine Kontexte in ~/.kube/config vorhanden.</td>
+                </tr>
+              } @else {
+                @for (ctx of ov.contexts; track ctx.name) {
+                  <tr>
+                    <td class="z-mono">{{ ctx.name }}</td>
+                    <td class="z-mono">{{ ctx.cluster }}</td>
+                    <td class="z-mono caption">{{ ctx.server || '—' }}</td>
+                    <td class="z-mono">{{ ctx.namespace || 'default' }}</td>
+                    <td>
+                      @if (ctx.name === selectedContext() || ctx.current) {
+                        <z-badge status="info" [dot]="true">Aktiv</z-badge>
+                      } @else {
+                        <z-badge status="neutral">Bereit</z-badge>
+                      }
+                    </td>
+                    <td>
+                      @if (ctx.name === selectedContext()) {
+                        <span class="caption z-muted">Aktiver Kontext</span>
+                      } @else {
+                        <button
+                          zBtn="secondary"
+                          size="sm"
+                          type="button"
+                          [attr.aria-label]="'Kontext wechseln zu ' + ctx.name"
+                          [disabled]="!ov.kubectlAvailable || !!switchingContext()"
+                          [loading]="switchingContext() === ctx.name"
+                          (click)="switchContext(ctx.name)"
+                        >
+                          Kontext wechseln
+                        </button>
+                      }
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      </z-panel>
+    }
+
+    @if (ov.kubectlAvailable && !selectedContext() && ov.transport !== 'ssh') {
+      <z-alert status="info" role="status" aria-live="polite" title="Kein Cluster-Kontext aktiv">
+        Wähle oben einen lokalen Kontext oder einen SSH-Transport aus, um Cluster-Ressourcen zu laden.
+      </z-alert>
+    }
+
+    <!-- Cluster Resources: Pods, Workloads, Nodes & kubectl Konsole -->
+    @if (ov.kubectlAvailable && (selectedContext() || ov.transport === 'ssh')) {
+      <z-panel
+        [title]="'Cluster-Ressourcen — ' + (ov.transport === 'ssh' ? ('SSH: ' + (ov.sshHostName || ov.sshHostId)) : ('Kontext ' + selectedContext()))"
+        headingLevel="2"
+      >
+        <div class="z-stack">
+          <div class="k8s-toolbar">
+            <z-segment
+              ariaLabel="Kubernetes Ressourcen-Ansicht"
+              [options]="viewTabOptions()"
+              [value]="activeView()"
+              (valueChange)="onViewChange($event)"
+            />
+          </div>
+
+          @if (podError()) {
+            <z-alert status="warning" role="status" aria-live="polite" title="Cluster-Abfrage fehlgeschlagen">
+              {{ podError() }}
+            </z-alert>
+          }
+
+          @if (activeView() === 'pods') {
+            <app-k8s-pods-tab
+              [pods]="pods()"
+              [loadingResources]="loadingResources()"
+              [podError]="podError()"
+              [loadingLogs]="loadingLogs()"
+              [selectedPod]="selectedPod()"
+              [deletingPodKey]="deletingPodKey()"
+              (viewLogs)="selectPodForLogs($event)"
+              (inspect)="onInspect($event)"
+              (deletePod)="deletePod($event)"
+            />
+          }
+
+          @if (activeView() === 'workloads') {
+            <app-k8s-workloads-tab
+              [deployments]="deployments()"
+              [services]="services()"
+              [ingresses]="ingresses()"
+              [loadingResources]="loadingResources()"
+              [workloadError]="workloadError()"
+              [scalingDepKey]="scalingDepKey()"
+              [restartingDepKey]="restartingDepKey()"
+              (scale)="onScaleDeployment($event)"
+              (rolloutRestart)="rolloutRestart($event)"
+              (inspect)="onInspect($event)"
+            />
+          }
+
+          @if (activeView() === 'nodes') {
+            <app-k8s-nodes-tab
+              [nodes]="nodes()"
+              [loadingResources]="loadingResources()"
+              [podError]="podError()"
+            />
+          }
+
+          @if (activeView() === 'console') {
+            <app-k8s-console-tab
+              [testNamespace]="testNamespace()"
+              [protectedNamespacesText]="protectedNamespacesText()"
+              [configuredTestNamespace]="configuredTestNamespace()"
+              [effectiveTestNamespace]="effectiveTestNamespace()"
+              [protectedNamespacesList]="protectedNamespacesList()"
+              [consoleCommand]="consoleCommand()"
+              [runningConsole]="runningConsole()"
+              [consoleResult]="consoleResult()"
+              [consoleHistory]="consoleHistory()"
+              (testNamespaceChange)="onTestNamespaceChange($event)"
+              (protectedNamespacesTextChange)="protectedNamespacesText.set($event)"
+              (consoleCommandChange)="consoleCommand.set($event)"
+              (runCommand)="runConsoleCommand()"
+              (runPreset)="runConsolePreset($event)"
+            />
+          }
+        </div>
+      </z-panel>
+    }
+
+    @if (selectedPod(); as pod) {
+      <app-k8s-pod-logs-panel
+        [pod]="pod"
+        [selectedContainer]="selectedContainer()"
+        [logTail]="logTail()"
+        [logPrevious]="logPrevious()"
+        [loadingLogs]="loadingLogs()"
+        [logError]="logError()"
+        [podLogs]="podLogs()"
+        [deletingPodKey]="deletingPodKey()"
+        [workspaces]="state.workspaces()"
+        [debugWorkspaceId]="debugWorkspaceId()"
+        [debugLayerId]="debugLayerId()"
+        [debugWorkspaceLayers]="debugWorkspaceLayers()"
+        [startingDebug]="startingDebug()"
+        (inspect)="onInspect($event)"
+        (deletePod)="deletePod($event)"
+        (refreshLogs)="loadPodLogs($event)"
+        (close)="closePodLogs()"
+        (containerChange)="onContainerChange($event)"
+        (tailChange)="onTailChange($event)"
+        (previousChange)="onPreviousChange($event)"
+        (debugWorkspaceChange)="onDebugWorkspaceChange($event)"
+        (debugLayerChange)="debugLayerId.set($event)"
+        (debugPod)="debugSelectedPod()"
+      />
+    }
+  }
+
+  @if (inspectorTarget(); as target) {
+    <app-k8s-inspector-drawer
+      [target]="target"
+      [selectedContext]="selectedContext()"
+      [mode]="inspectorMode()"
+      [loading]="inspectorLoading()"
+      [content]="inspectorContent()"
+      [error]="inspectorError()"
+      (close)="closeInspector()"
+      (modeChange)="onInspectorModeChange($event)"
+      (refresh)="loadInspectorContent()"
+      (copy)="copyInspectorContent()"
+    />
+  }
+</div>

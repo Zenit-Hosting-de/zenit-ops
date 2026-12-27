@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // Status represents a Kanban column state for a project task.
@@ -198,14 +201,15 @@ func (s *Store) loadAll() error {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasSuffix(name, ".json") {
+		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		wsID := strings.TrimSuffix(name, ".json")
-		if wsID == "" {
+		validWS, err := validateWorkspaceID(wsID)
+		if err != nil || validWS != wsID {
 			continue
 		}
-		if err := s.reloadWorkspaceLocked(wsID); err != nil {
+		if err := s.reloadWorkspaceLocked(validWS); err != nil {
 			return err
 		}
 	}
@@ -948,37 +952,70 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, list []Task) error {
 		return fmt.Errorf("marshal tasks: %w", err)
 	}
 	target := s.workspaceFilePath(workspaceID)
-
-	tmpFile, err := os.CreateTemp(s.dir, workspaceID+".*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp task file: %w", err)
+	if err := fsutil.WriteFileAtomicWithDir(target, raw, 0o700, 0o600); err != nil {
+		return fmt.Errorf("write task file: %w", err)
 	}
-	tmpPath := tmpFile.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
-	if err := tmpFile.Chmod(0o600); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("chmod temp task file: %w", err)
-	}
-	if _, err := tmpFile.Write(raw); err != nil {
-		_ = tmpFile.Close()
-		return fmt.Errorf("write temp task file: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		return fmt.Errorf("close temp task file: %w", err)
-	}
-	if err := os.Rename(tmpPath, target); err != nil {
-		return fmt.Errorf("rename task file: %w", err)
-	}
-	cleanup = false
 
 	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
+}
+
+const maxFileLockTokenBytes = 1024
+
+func newFileLockToken() (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("generate lock token: %w", err)
+	}
+	return fmt.Sprintf("%d %d %s", os.Getpid(), time.Now().UTC().UnixNano(), hex.EncodeToString(nonce[:])), nil
+}
+
+func readFileLockState(lockPath string) (string, os.FileInfo, error) {
+	f, err := os.Open(lockPath)
+	if err != nil {
+		return "", nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileLockTokenBytes))
+	if err != nil {
+		return "", nil, err
+	}
+	return strings.TrimSpace(string(raw)), info, nil
+}
+
+func releaseFileLock(lockPath, token string) {
+	if token == "" {
+		return
+	}
+	currentToken, currentInfo, err := readFileLockState(lockPath)
+	if err != nil || currentToken != token {
+		return
+	}
+	pathInfo, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(currentInfo, pathInfo) {
+		return
+	}
+	_ = os.Remove(lockPath)
+}
+
+func removeStaleFileLock(lockPath, expectedToken string, staleAfter time.Duration) bool {
+	currentToken, currentInfo, err := readFileLockState(lockPath)
+	if err != nil {
+		return false
+	}
+	if currentToken != expectedToken || time.Since(currentInfo.ModTime()) <= staleAfter {
+		return false
+	}
+	pathInfo, err := os.Stat(lockPath)
+	if err != nil || !os.SameFile(currentInfo, pathInfo) || time.Since(pathInfo.ModTime()) <= staleAfter {
+		return false
+	}
+	return os.Remove(lockPath) == nil
 }
 
 // acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
@@ -993,26 +1030,42 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, fmt.Errorf("ensure lock dir: %w", err)
 	}
+	token, err := newFileLockToken()
+	if err != nil {
+		return nil, err
+	}
 
 	deadline := time.Now().Add(timeout)
 	backoff := 2 * time.Millisecond
 	for {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
-			_ = f.Close()
-			return func() {
+			_, writeErr := f.WriteString(token + "\n")
+			closeErr := f.Close()
+			if writeErr != nil || closeErr != nil {
 				_ = os.Remove(lockPath)
+				if writeErr != nil {
+					return nil, fmt.Errorf("write lock %s: %w", filepath.Base(lockPath), writeErr)
+				}
+				return nil, fmt.Errorf("close lock %s: %w", filepath.Base(lockPath), closeErr)
+			}
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					releaseFileLock(lockPath, token)
+				})
 			}, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
 			return nil, fmt.Errorf("acquire lock %s: %w", filepath.Base(lockPath), err)
 		}
 
-		// Recover stale locks left behind by crashed processes.
-		if info, statErr := os.Stat(lockPath); statErr == nil && time.Since(info.ModTime()) > staleAfter {
-			_ = os.Remove(lockPath)
-			continue
+		// Recover stale locks left behind by crashed processes only when both token
+		// and age still match immediately before removal.
+		if observedToken, info, stateErr := readFileLockState(lockPath); stateErr == nil && time.Since(info.ModTime()) > staleAfter {
+			if removeStaleFileLock(lockPath, observedToken, staleAfter) {
+				continue
+			}
 		}
 
 		if time.Now().After(deadline) {
@@ -1026,6 +1079,9 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 }
 
 func validateWorkspaceID(workspaceID string) (string, error) {
+	if strings.ContainsRune(workspaceID, 0) {
+		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidTask, workspaceID)
+	}
 	wsID := strings.TrimSpace(workspaceID)
 	if wsID == "" || wsID == "." || wsID == ".." || strings.ContainsAny(wsID, `/\`) || filepath.Base(wsID) != wsID {
 		return "", fmt.Errorf("%w: invalid workspace id %q", ErrInvalidTask, workspaceID)
@@ -1135,7 +1191,7 @@ func cleanStringSlice(in []string, alwaysNonNil bool) []string {
 
 func cloneTask(t Task) Task {
 	cp := t
-	if t.Tags != nil {
+	if len(t.Tags) > 0 {
 		cp.Tags = append([]string(nil), t.Tags...)
 	} else {
 		cp.Tags = []string{}

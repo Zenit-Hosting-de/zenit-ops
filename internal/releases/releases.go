@@ -5,14 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/gitops"
 )
+
+const maxReleasesStoreBytes = 4 << 20 // 4 MiB
 
 // ChecklistItem represents a single verification item for a release.
 type ChecklistItem struct {
@@ -57,18 +61,47 @@ func NewService(dataDir string) (*Service, error) {
 		storePath:  filepath.Join(dataDir, "releases.json"),
 		checklists: make(map[string][]ChecklistItem),
 	}
-	_ = s.load()
+	if err := s.load(); err != nil {
+		return nil, fmt.Errorf("releases: load %s: %w", s.storePath, err)
+	}
 	return s, nil
 }
 
+func cloneChecklist(items []ChecklistItem) []ChecklistItem {
+	out := make([]ChecklistItem, len(items))
+	copy(out, items)
+	return out
+}
+
 func (s *Service) load() error {
-	raw, err := os.ReadFile(s.storePath)
+	f, err := os.Open(s.storePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
 		return err
 	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("releases store path is a directory: %s", s.storePath)
+	}
+	if info.Size() > maxReleasesStoreBytes {
+		return fmt.Errorf("releases store exceeds max size of %d bytes", maxReleasesStoreBytes)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(f, maxReleasesStoreBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(raw)) > maxReleasesStoreBytes {
+		return fmt.Errorf("releases store exceeds max size of %d bytes", maxReleasesStoreBytes)
+	}
+
 	var data map[string][]ChecklistItem
 	if err := json.Unmarshal(raw, &data); err != nil {
 		return err
@@ -84,41 +117,7 @@ func (s *Service) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.storePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".releases-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, s.storePath); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return fsutil.WriteFileAtomicWithDir(s.storePath, raw, 0o700, 0o600)
 }
 
 func defaultChecklist() []ChecklistItem {
@@ -148,9 +147,12 @@ func (s *Service) Plan(ctx context.Context, workspaceID, workspaceName, repoPath
 	draft := GenerateDraftMarkdown(workspaceName, latestTag, nextVer, commits)
 
 	s.mu.RLock()
-	items, ok := s.checklists[workspaceID]
+	var items []ChecklistItem
+	if existing, ok := s.checklists[workspaceID]; ok && len(existing) > 0 {
+		items = cloneChecklist(existing)
+	}
 	s.mu.RUnlock()
-	if !ok || len(items) == 0 {
+	if len(items) == 0 {
 		items = defaultChecklist()
 	}
 
@@ -168,16 +170,21 @@ func (s *Service) Plan(ctx context.Context, workspaceID, workspaceName, repoPath
 
 // UpdateChecklist persists checklist item states for a workspace.
 func (s *Service) UpdateChecklist(workspaceID string, items []ChecklistItem) ([]ChecklistItem, error) {
+	stored := cloneChecklist(items)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if items == nil {
-		items = []ChecklistItem{}
-	}
-	s.checklists[workspaceID] = items
+	prev, hadPrev := s.checklists[workspaceID]
+	s.checklists[workspaceID] = stored
 	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.checklists[workspaceID] = prev
+		} else {
+			delete(s.checklists, workspaceID)
+		}
 		return nil, err
 	}
-	return items, nil
+	return cloneChecklist(stored), nil
 }
 
 // BuildRefinePrompt constructs an AI prompt to polish raw changelog notes.

@@ -30,9 +30,10 @@
     @let sel = service()!;
     <div class="z-stack">
       <div class="svc-log-toolbar">
-        <z-field label="Logs durchsuchen">
+        <z-field label="Logs durchsuchen" for="svc-log-search">
           <input
             zInput
+            id="svc-log-search"
             type="search"
             placeholder="Nach Fehlertext, Route oder Stacktrace filtern…"
             [ngModel]="searchQuery()"

@@ -33,7 +33,7 @@
       </div>
 
       @if (env.kind === 'prod' || env.protected) {
-        <z-alert status="warning">
+        <z-alert status="warning" role="status" aria-live="polite">
           <strong>Produktions-Schutz aktiv:</strong> Diese Umgebung ist als Produktion / geschützt markiert. Halte „ReadOnly“ aktiviert, um Schreib-Queries zu verhindern.
         </z-alert>
       }
@@ -220,7 +220,11 @@
 
     <div class="z-stack env-stack-3">
       @if (dbTestResult(); as testRes) {
-        <z-alert [status]="testRes.ok ? 'success' : 'danger'">
+        <z-alert
+          [status]="testRes.ok ? 'success' : 'danger'"
+          [attr.role]="testRes.ok ? 'status' : 'alert'"
+          [attr.aria-live]="testRes.ok ? 'polite' : null"
+        >
           <div class="z-cluster">
             <strong>{{ testRes.ok ? 'Verbindung erfolgreich' : 'Verbindung fehlgeschlagen' }}</strong>
             @if (testRes.accessPath) {
@@ -246,7 +250,7 @@
             }
           </div>
           @if (dbTablesError()) {
-            <z-alert status="danger">{{ dbTablesError() }}</z-alert>
+            <z-alert status="danger" role="alert">{{ dbTablesError() }}</z-alert>
           }
           @if (dbTables().length === 0) {
             <span class="caption z-muted">
@@ -292,13 +296,14 @@
                 [disabled]="loadingSnippets()"
                 (click)="loadDbSnippets()"
                 title="Snippets neu laden"
+                aria-label="Snippets neu laden"
               >
                 <z-icon name="refresh" size="sm" />
               </button>
             </div>
 
             @if (snippetsError()) {
-              <z-alert status="danger">{{ snippetsError() }}</z-alert>
+              <z-alert status="danger" role="alert">{{ snippetsError() }}</z-alert>
             }
 
             @if (dbSnippets().length === 0 && !loadingSnippets()) {
@@ -324,6 +329,7 @@
                       type="button"
                       class="env-snippet-chip__action"
                       title="Snippet direkt ausführen"
+                      aria-label="Snippet direkt ausführen"
                       [disabled]="runningQuery()"
                       (click)="applyAndRunSnippet(snippet)"
                     >
@@ -334,6 +340,7 @@
                         type="button"
                         class="env-snippet-chip__action"
                         title="Snippet löschen"
+                        aria-label="Snippet löschen"
                         [disabled]="deletingSnippetId() === snippet.id"
                         (click)="deleteDbSnippet(snippet)"
                       >
@@ -468,7 +475,7 @@
 
           @if (queryResult(); as qr) {
             @if (!qr.ok || qr.error) {
-              <z-alert status="danger">{{ qr.error || 'Query fehlgeschlagen' }}</z-alert>
+              <z-alert status="danger" role="alert">{{ qr.error || 'Query fehlgeschlagen' }}</z-alert>
             }
             @if (qr.columns && qr.columns.length > 0) {
               <div class="env-sql-result-scroll">

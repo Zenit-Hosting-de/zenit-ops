@@ -81,7 +81,7 @@
         Strg+Enter zum {{ mode() === 'task' ? 'Anlegen' : 'Starten' }} · {{ targetHint() }}
       </span>
       @if (error(); as qErr) {
-        <span class="caption cp-quick-launcher__error">{{ qErr }}</span>
+        <span class="caption cp-quick-launcher__error" role="alert">{{ qErr }}</span>
       }
     </div>
   }

@@ -271,10 +271,10 @@ func (s *Store) GenerateEd25519KeyWithPassphrase(name, comment, passphrase strin
 	}
 	privPath := filepath.Join(s.keysDir, keyID)
 	pubPath := privPath + ".pub"
-	if err := os.WriteFile(privPath, privBytes, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomic(privPath, privBytes, 0o600); err != nil {
 		return SSHKey{}, fmt.Errorf("write private key: %w", err)
 	}
-	_ = os.WriteFile(pubPath, []byte(pubLine+"\n"), 0o644)
+	_ = fsutil.WriteFileAtomic(pubPath, []byte(pubLine+"\n"), 0o644)
 
 	stored := SSHKey{
 		ID:             keyID,
@@ -418,10 +418,10 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 		}
 		managedPath = filepath.Join(s.keysDir, keyID)
 		finalPath = managedPath
-		if err := os.WriteFile(managedPath, privBytes, 0o600); err != nil {
+		if err := fsutil.WriteFileAtomic(managedPath, privBytes, 0o600); err != nil {
 			return SSHKey{}, fmt.Errorf("write imported private key: %w", err)
 		}
-		_ = os.WriteFile(managedPath+".pub", []byte(pubLine+"\n"), 0o644)
+		_ = fsutil.WriteFileAtomic(managedPath+".pub", []byte(pubLine+"\n"), 0o644)
 	}
 
 	stored := SSHKey{

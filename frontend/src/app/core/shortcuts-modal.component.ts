@@ -1,3 +1,4 @@
+import { A11yModule } from '@angular/cdk/a11y';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -38,352 +39,10 @@ const GO_CHORD_ROUTES: Readonly<Record<string, string>> = {
 @Component({
   selector: 'app-shortcuts-modal',
   standalone: true,
-  imports: [ZBadge, ZButton, ZIcon],
+  imports: [A11yModule, ZBadge, ZButton, ZIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    @if (chordPending()) {
-      <div class="sm-chord-pill caption" role="status" aria-live="polite">
-        <kbd class="sm-kbd mono-sm">g</kbd>
-        <span>Gehe zu…</span>
-        <span class="mono-sm z-subtle">c · r · m · p · a · t · i · g · k · s · e · d</span>
-      </div>
-    }
-
-    @if (isOpen()) {
-      <div
-        class="sm-backdrop"
-        role="presentation"
-        (click)="onBackdropClick($event)"
-      >
-        <div
-          class="sm-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="sm-dialog-title"
-          (click)="$event.stopPropagation()"
-        >
-          <header class="sm-header">
-            <div class="sm-header__lead">
-              <span class="sm-header__icon">
-                <z-icon name="keyboard" size="md" />
-              </span>
-              <div class="sm-header__titles">
-                <h2 id="sm-dialog-title" class="title-sm sm-title">Tastenkürzel &amp; Schnellnavigation</h2>
-                <p class="caption sm-subtitle">
-                  Konfliktfreie globale Shortcuts für macOS &amp; Linux (DE/EN-Tastaturen) — ohne Browser-Kollisionen.
-                </p>
-              </div>
-            </div>
-            <button
-              zBtn="ghost"
-              size="sm"
-              type="button"
-              aria-label="Tastenkürzel schließen"
-              (click)="close()"
-            >
-              <z-icon name="close" size="sm" />
-            </button>
-          </header>
-
-          <div class="sm-body">
-            <section class="sm-section" aria-label="Allgemeine Steuerung">
-              <div class="sm-section__head">
-                <span class="caption sm-section__title">Allgemein, Overlays &amp; Editoren</span>
-                <z-badge status="neutral">{{ generalShortcuts.length }}</z-badge>
-              </div>
-              <div class="sm-list">
-                @for (item of generalShortcuts; track item.label) {
-                  <div class="sm-row">
-                    <div class="sm-row__lead">
-                      <span class="sm-row__icon">
-                        <z-icon [name]="item.icon" size="sm" />
-                      </span>
-                      <div class="sm-row__text">
-                        <span class="body-sm sm-row__label">{{ item.label }}</span>
-                        <span class="caption sm-row__desc">{{ item.description }}</span>
-                      </div>
-                    </div>
-                    <div class="sm-keys">
-                      @for (key of item.keys; track key) {
-                        <kbd class="sm-kbd mono-sm">{{ key }}</kbd>
-                      }
-                    </div>
-                  </div>
-                }
-              </div>
-            </section>
-
-            <section class="sm-section" aria-label="Schnellnavigation mit g-Chords">
-              <div class="sm-section__head">
-                <span class="caption sm-section__title">Schnellnavigation (g + Taste)</span>
-                <z-badge status="info">{{ navigationShortcuts.length }} Bereiche</z-badge>
-              </div>
-              <div class="sm-list">
-                @for (item of navigationShortcuts; track item.label) {
-                  <button
-                    type="button"
-                    class="sm-row sm-row--interactive"
-                    (click)="navigateTo(item.route!)"
-                  >
-                    <div class="sm-row__lead">
-                      <span class="sm-row__icon">
-                        <z-icon [name]="item.icon" size="sm" />
-                      </span>
-                      <div class="sm-row__text">
-                        <span class="body-sm sm-row__label">{{ item.label }}</span>
-                        <span class="caption sm-row__desc">{{ item.description }}</span>
-                      </div>
-                    </div>
-                    <div class="sm-keys">
-                      @for (key of item.keys; track key; let isLast = $last) {
-                        <kbd class="sm-kbd mono-sm">{{ key }}</kbd>
-                        @if (!isLast) {
-                          <span class="caption z-subtle">dann</span>
-                        }
-                      }
-                    </div>
-                  </button>
-                }
-              </div>
-            </section>
-          </div>
-
-          <footer class="sm-footer caption">
-            <span class="sm-footer__hint">
-              <kbd class="sm-kbd mono-sm">?</kbd>
-              <span>Übersicht umschalten</span>
-              <kbd class="sm-kbd mono-sm">g</kbd>
-              <span>+ Taste für Navigation</span>
-              <kbd class="sm-kbd mono-sm">Esc</kbd>
-              <span>Schließen</span>
-            </span>
-            <span class="mono-sm">Zenit Ops Shortcuts</span>
-          </footer>
-        </div>
-      </div>
-    }
-  `,
-  styles: [
-    `
-      .sm-chord-pill {
-        position: fixed;
-        left: var(--space-4);
-        bottom: var(--space-4);
-        z-index: var(--z-overlay);
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-3);
-        background: var(--surface-raised);
-        border: 1px solid var(--border-control);
-        border-radius: var(--radius-md);
-        box-shadow: var(--shadow-overlay);
-        color: var(--text);
-      }
-
-      .sm-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: var(--z-overlay);
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        padding: var(--space-8) var(--space-4) var(--space-4);
-        background: var(--scrim);
-      }
-
-      .sm-dialog {
-        width: 100%;
-        max-width: calc(var(--space-9) * 6.8);
-        display: grid;
-        grid-template-rows: auto minmax(0, 1fr) auto;
-        max-height: 80vh;
-        background: var(--surface);
-        border: 1px solid var(--border-control);
-        border-radius: var(--radius-md);
-        box-shadow: var(--shadow-overlay);
-        color: var(--text);
-        overflow: hidden;
-      }
-
-      .sm-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
-        padding: var(--space-3) var(--space-4);
-        background: var(--surface-raised);
-        border-bottom: 1px solid var(--border);
-      }
-
-      .sm-header__lead {
-        display: flex;
-        align-items: center;
-        gap: var(--space-3);
-        min-width: 0;
-      }
-
-      .sm-header__icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--control-md);
-        height: var(--control-md);
-        border-radius: var(--radius-sm);
-        background: var(--accent-subtle);
-        color: var(--accent-text);
-        flex-shrink: 0;
-      }
-
-      .sm-header__titles {
-        display: grid;
-        gap: var(--space-1);
-        min-width: 0;
-      }
-
-      .sm-title {
-        margin: 0;
-        color: var(--text);
-      }
-
-      .sm-subtitle {
-        margin: 0;
-        color: var(--text-muted);
-      }
-
-      .sm-body {
-        overflow-y: auto;
-        padding: var(--space-4);
-        display: grid;
-        gap: var(--space-4);
-        align-content: start;
-      }
-
-      .sm-section {
-        display: grid;
-        gap: var(--space-2);
-      }
-
-      .sm-section__head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-      }
-
-      .sm-section__title {
-        font-weight: 600;
-        color: var(--text-subtle);
-      }
-
-      .sm-list {
-        display: grid;
-        gap: var(--space-1);
-      }
-
-      .sm-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
-        width: 100%;
-        padding: var(--space-2) var(--space-3);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        color: var(--text);
-        text-align: left;
-      }
-
-      .sm-row--interactive {
-        cursor: pointer;
-        transition: background-color 100ms ease, border-color 100ms ease;
-      }
-
-      .sm-row--interactive:hover {
-        background: var(--surface-hover);
-        border-color: var(--border-control);
-      }
-
-      .sm-row--interactive:focus-visible {
-        outline: 2px solid var(--focus);
-        outline-offset: -2px;
-      }
-
-      .sm-row__lead {
-        display: flex;
-        align-items: center;
-        gap: var(--space-3);
-        min-width: 0;
-      }
-
-      .sm-row__icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--control-sm);
-        height: var(--control-sm);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        border: 1px solid var(--border);
-        color: var(--text-muted);
-        flex-shrink: 0;
-      }
-
-      .sm-row__text {
-        display: grid;
-        min-width: 0;
-      }
-
-      .sm-row__label {
-        font-weight: 500;
-        color: var(--text);
-      }
-
-      .sm-row__desc {
-        color: var(--text-muted);
-      }
-
-      .sm-keys {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-1);
-        flex-shrink: 0;
-      }
-
-      .sm-kbd {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0 var(--space-2);
-        min-height: var(--space-4);
-        border: 1px solid var(--border-control);
-        border-radius: var(--radius-sm);
-        background: var(--surface);
-        color: var(--text);
-        font-family: var(--font-mono);
-      }
-
-      .sm-footer {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-4);
-        background: var(--bg);
-        border-top: 1px solid var(--border);
-        color: var(--text-subtle);
-      }
-
-      .sm-footer__hint {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-    `,
-  ],
+  templateUrl: './shortcuts-modal.component.html',
+  styleUrl: './shortcuts-modal.component.css',
 })
 export class ShortcutsModalComponent {
   private readonly router = inject(Router);
@@ -401,6 +60,7 @@ export class ShortcutsModalComponent {
   private readonly modLabel = this.isMac ? '⌘' : 'Ctrl';
 
   private chordTimer: ReturnType<typeof setTimeout> | null = null;
+  private openerElement: HTMLElement | null = null;
 
   readonly generalShortcuts: readonly ShortcutEntry[] = [
     {
@@ -541,17 +201,23 @@ export class ShortcutsModalComponent {
   ];
 
   constructor() {
-    this.destroyRef.onDestroy(() => this.clearChord());
+    this.destroyRef.onDestroy(() => {
+      this.clearChord();
+      this.openerElement = null;
+    });
   }
 
   open(): void {
+    if (!this.isOpen()) {
+      this.captureOpenerFocus();
+    }
     this.clearChord();
     this.opened.emit();
     this.isOpen.set(true);
   }
 
   close(): void {
-    this.isOpen.set(false);
+    this.closeInternal(true);
   }
 
   toggle(): void {
@@ -564,7 +230,7 @@ export class ShortcutsModalComponent {
 
   navigateTo(route: string): void {
     this.clearChord();
-    this.close();
+    this.closeInternal(false);
     void this.router.navigateByUrl(route);
   }
 
@@ -601,7 +267,7 @@ export class ShortcutsModalComponent {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && keyLower === 'j') {
       event.preventDefault();
       this.clearChord();
-      this.close();
+      this.closeInternal(false);
       this.openQuickLaunch.emit();
       return;
     }
@@ -697,6 +363,50 @@ export class ShortcutsModalComponent {
       }
     }
     return false;
+  }
+
+  private closeInternal(restoreFocus: boolean): void {
+    const wasOpen = this.isOpen();
+    this.isOpen.set(false);
+    if (!wasOpen) {
+      return;
+    }
+    if (restoreFocus) {
+      this.restoreOpenerFocus();
+    } else {
+      this.openerElement = null;
+    }
+  }
+
+  private captureOpenerFocus(): void {
+    if (typeof document === 'undefined') {
+      this.openerElement = null;
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      this.openerElement = active;
+    } else {
+      this.openerElement = null;
+    }
+  }
+
+  private restoreOpenerFocus(): void {
+    const opener = this.openerElement;
+    this.openerElement = null;
+    if (
+      opener &&
+      opener.isConnected &&
+      typeof opener.focus === 'function' &&
+      typeof document !== 'undefined' &&
+      document.activeElement !== opener
+    ) {
+      opener.focus();
+    }
   }
 
   private isEditableTarget(target: EventTarget | null): boolean {

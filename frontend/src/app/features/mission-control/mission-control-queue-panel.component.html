@@ -1,0 +1,70 @@
+<z-panel title="Prozess-Lock &amp; Warteschlange">
+  @if (runtime().queue.length > 0 || runtime().activeJob) {
+    <button zBtn="danger" size="sm" zPanelActions (click)="stopKill.emit(true)">
+      Alles stoppen
+    </button>
+  }
+  <div class="z-stack">
+    <div class="z-cluster">
+      <span class="body-sm z-muted">Status:</span>
+      <z-badge [status]="runtimeBadgeStatus(runtime().status)" [dot]="true">
+        {{ runtime().status }}
+      </z-badge>
+      <span class="caption z-subtle">Max. 1 schreibender Master pro Workspace</span>
+    </div>
+
+    @if (runtime().activeJob; as job) {
+      <div class="ops-check-row">
+        <div class="mc-job-meta">
+          <div class="title-sm z-mono">{{ job.id }} · {{ job.provider }}</div>
+          <div class="z-cluster">
+            <span class="caption z-muted">{{ job.mode }} ({{ job.agentName }})</span>
+            @if (job.model) {
+              <z-badge [status]="modelBadgeStatus(job.model)">{{ job.model }}</z-badge>
+            }
+            @if (job.effort) {
+              <z-badge status="neutral">{{ job.effort }}</z-badge>
+            }
+          </div>
+        </div>
+        <button
+          zBtn="danger"
+          size="sm"
+          [attr.aria-label]="'Kill: ' + job.id + ' (' + job.provider + ')'"
+          (click)="stopKill.emit(false)"
+        >Kill</button>
+      </div>
+    } @else {
+      <p class="body-sm z-muted mc-empty-note">Kein aktiver Schreibprozess.</p>
+    }
+
+    @if (runtime().queue.length > 0) {
+      <hr class="ops-divider" />
+      <div class="z-stack">
+        <div class="title-sm">Warteschlange ({{ runtime().queue.length }})</div>
+        @for (q of runtime().queue; track q.id) {
+          <div class="ops-check-row">
+            <div class="mc-job-meta">
+              <div class="body-sm z-mono">{{ q.id }} · {{ q.provider }}</div>
+              <div class="z-cluster">
+                <span class="caption z-muted">{{ q.mode }}</span>
+                @if (q.model) {
+                  <z-badge [status]="modelBadgeStatus(q.model)">{{ q.model }}</z-badge>
+                }
+                @if (q.effort) {
+                  <z-badge status="neutral">{{ q.effort }}</z-badge>
+                }
+              </div>
+            </div>
+            <button
+              zBtn="ghost"
+              size="sm"
+              [attr.aria-label]="'Entfernen: ' + q.id + ' (' + q.provider + ')'"
+              (click)="cancelQueued.emit(q.id)"
+            >Entfernen</button>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</z-panel>

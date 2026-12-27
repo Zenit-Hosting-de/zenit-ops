@@ -226,7 +226,9 @@
                 <strong class="body-sm">Prod-Release</strong>
                 <input
                   zInput
+                  id="pipe-prod-release-tag"
                   name="prodReleaseTag"
+                  aria-label="Prod-Release-Tag"
                   [mono]="true"
                   [ngModel]="prodReleaseTag()"
                   (ngModelChange)="prodReleaseTag.set($event)"
@@ -407,7 +409,7 @@
                   <div class="pipe-deploy-card__actions">
                     @let layerPrUrl = dRes?.prUrl || r.layers[dl.id]?.prUrl;
                     @if (layerPrUrl) {
-                      <a zBtn="ghost" size="sm" [href]="layerPrUrl" target="_blank" rel="noopener">
+                      <a zBtn="ghost" size="sm" [href]="layerPrUrl" target="_blank" rel="noopener noreferrer">
                         {{ prLinkLabel(layerPrUrl) }}
                       </a>
                     }

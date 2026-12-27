@@ -1,0 +1,121 @@
+<z-panel
+  class="gh-brief-panel"
+  title="Autonomous Agent Brief (Zero-LLM Architektur-Briefing)"
+  headingLevel="2"
+>
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">0 LLM-Calls</z-badge>
+    @if (agentBrief(); as br) {
+      <z-badge status="neutral">~{{ formatNumber(br.estimatedTokens) }}&nbsp;Tokens</z-badge>
+      <z-badge [status]="healthBadgeStatus(br.healthScore)" [dot]="true">
+        Health {{ br.healthGrade }} ({{ br.healthScore }}/100)
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loading()"
+      (click)="refreshBrief.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+    @if (agentBrief(); as br) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="copyBrief.emit(br.briefMarkdown)"
+      >
+        <z-icon name="content_copy" size="sm" />
+        Kopieren
+      </button>
+    }
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="writing()"
+      (click)="writeBrief.emit()"
+    >
+      <z-icon name="save" size="sm" />
+      In .zenit-graph/agent-brief.md schreiben
+    </button>
+  </div>
+
+  <z-disclosure
+    title="Kompaktes Architektur-Briefing für KI-Agenten anzeigen"
+    [summary]="summaryLabel()"
+    [open]="briefOpen()"
+    (openChange)="briefOpenChange.emit($event)"
+  >
+    <div class="z-stack gh-brief-body">
+      <div class="gh-head-row">
+        <span class="caption z-muted">
+          Token-Budget für deterministisches Agent-Briefing (<span class="z-mono">GET /api/workspaces/{{ workspaceId() }}/graph/brief</span>):
+        </span>
+        <z-select size="sm">
+          <select
+            aria-label="Token-Budget für Agent Brief"
+            [ngModel]="briefMaxTokens()"
+            (ngModelChange)="briefMaxTokensChange.emit($event)"
+          >
+            @for (tok of briefTokenOptions; track tok) {
+              <option [ngValue]="tok">{{ tok }} Tokens</option>
+            }
+          </select>
+        </z-select>
+      </div>
+
+      @if (error(); as bErr) {
+        <z-alert
+          status="danger"
+          role="alert"
+          title="Agent-Brief konnte nicht geladen werden"
+          icon="error"
+        >
+          {{ bErr }}
+        </z-alert>
+      } @else if (loading() && !agentBrief()) {
+        <p class="body-sm z-muted gh-note">
+          Erzeuge kompaktes Architektur-Briefing aus dem Code Knowledge Graph…
+        </p>
+      } @else if (agentBrief(); as br) {
+        <div class="z-cluster">
+          <z-badge [status]="healthBadgeStatus(br.healthScore)" [dot]="true">
+            Health: {{ br.healthScore }}/100 (Note {{ br.healthGrade }})
+          </z-badge>
+          <z-badge status="info">
+            Modularität Q={{ formatDecimal2(br.modularity) }}
+          </z-badge>
+          <z-badge status="neutral">
+            API-Coverage: {{ formatNumber(br.contractCoverage) }}&nbsp;%
+          </z-badge>
+          <z-badge [status]="br.cycleCount > 0 ? 'warning' : 'success'">
+            Zyklen: {{ formatNumber(br.cycleCount) }}
+          </z-badge>
+          <z-badge status="neutral">
+            ~{{ formatNumber(br.estimatedTokens) }}&nbsp;Tokens
+          </z-badge>
+        </div>
+
+        @if (br.writtenPath) {
+          <z-alert status="success" title="In Datei geschrieben" icon="check_circle">
+            Gespeichert unter <span class="z-mono">{{ br.writtenPath }}</span>
+          </z-alert>
+        }
+
+        @if ((br.activeWarnings ?? []).length > 0) {
+          <div class="gh-chip-list">
+            @for (w of br.activeWarnings ?? []; track w) {
+              <z-badge status="warning">{{ w }}</z-badge>
+            }
+          </div>
+        }
+
+        <pre class="ops-code-box mono-sm gh-wrap-code">{{ br.briefMarkdown }}</pre>
+      }
+    </div>
+  </z-disclosure>
+</z-panel>

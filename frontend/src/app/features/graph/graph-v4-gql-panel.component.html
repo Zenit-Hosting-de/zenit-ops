@@ -1,0 +1,206 @@
+<div class="z-stack">
+  <z-panel title="GQL-Abfrage (Graph Query Language)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (gqlResult(); as res) {
+        <z-badge status="info">{{ formatInt(res.durationUs) }} µs</z-badge>
+        <z-badge [status]="res.totalMatch > 0 ? 'success' : 'neutral'">
+          {{ formatInt(res.totalMatch) }} Treffer
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv4-query-bar">
+        <z-field label="Strukturierte GQL-Abfrage">
+          <input
+            zInput
+            type="text"
+            name="gqlQuery"
+            class="mono-sm"
+            aria-label="Strukturierte GQL-Abfrage"
+            placeholder="kind:file !has:TESTS degree:>4 sort:pagerank limit:20"
+            [ngModel]="gqlQuery()"
+            (ngModelChange)="gqlQueryChange.emit($event)"
+            (keydown.enter)="runRequested.emit()"
+          />
+        </z-field>
+
+        <div class="z-cluster" role="group" aria-label="GQL-Abfrage-Aktionen">
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="loadingGql()"
+            (click)="runRequested.emit()"
+          >
+            <z-icon name="play_arrow" size="sm" />
+            Ausführen
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="loadingGql()"
+            (click)="resetRequested.emit()"
+          >
+            Standard
+          </button>
+        </div>
+      </div>
+
+      <span class="caption z-muted">
+        Filter: <span class="mono-sm">kind:</span>, <span class="mono-sm">subsystem:</span>,
+        <span class="mono-sm">lang:</span>, <span class="mono-sm">has:TESTS</span>,
+        <span class="mono-sm">!has:TESTS</span>, <span class="mono-sm">degree:&gt;N</span>,
+        <span class="mono-sm">pagerank:&gt;N</span>, <span class="mono-sm">complexity:&gt;N</span>,
+        <span class="mono-sm">commits:&gt;N</span>, <span class="mono-sm">sort:</span>,
+        <span class="mono-sm">limit:</span>
+      </span>
+
+      @if (gqlPresets().length > 0) {
+        <div class="z-stack">
+          <span class="caption z-muted">
+            Schnell-Presets ({{ gqlPresets().length }} Abfragen aus dem Backend):
+          </span>
+          <div class="gv4-preset-grid" role="group" aria-label="GQL Schnell-Presets">
+            @for (preset of gqlPresets(); track preset.id) {
+              <button
+                type="button"
+                class="gv4-preset-chip"
+                [class.gv4-preset-chip--active]="isPresetActive(preset)"
+                [attr.aria-pressed]="isPresetActive(preset)"
+                [title]="preset.description + ' — ' + preset.query"
+                (click)="presetApplied.emit(preset)"
+              >
+                <z-badge [status]="presetCategoryStatus(preset.category)">
+                  {{ presetCategoryLabel(preset.category) }}
+                </z-badge>
+                <span class="body-sm gv4-preset-chip__name">{{ preset.name }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+
+      @if (gqlError(); as err) {
+        <z-alert status="danger" role="alert" title="GQL-Abfrage fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (gqlResult(); as res) {
+        @if (res.error) {
+          <z-alert status="danger" role="alert" title="GQL-Auswertungsfehler" icon="error">
+            {{ res.error }}
+          </z-alert>
+        }
+
+        <div class="gv4-row-head">
+          <div class="z-cluster">
+            <z-badge status="info">{{ formatInt(res.durationUs) }} µs</z-badge>
+            <z-badge status="neutral">{{ formatInt(res.totalMatch) }} Treffer gesamt</z-badge>
+            <z-badge status="neutral">{{ (res.nodes ?? []).length }} angezeigt</z-badge>
+            @if (res.sortBy) {
+              <z-badge status="neutral">Sortiert: {{ res.sortBy }}</z-badge>
+            }
+          </div>
+
+          <div class="z-cluster" role="group" aria-label="GQL-Treffer-Markierungen">
+            @if ((res.nodes ?? []).length > 0) {
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                (click)="highlightMatchesRequested.emit(res)"
+              >
+                <z-icon name="center_focus_strong" size="sm" />
+                Treffer im Graph zeigen
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="clearHighlightsRequested.emit()"
+              >
+                Markierung leeren
+              </button>
+            }
+          </div>
+        </div>
+
+        @if ((res.parsedTerms ?? []).length > 0) {
+          <div class="gv4-chip-list" role="group" aria-label="Geparste GQL-Terme">
+            <span class="caption z-muted">Geparste Terme:</span>
+            @for (term of res.parsedTerms ?? []; track term + $index) {
+              <span class="gv4-term-pill mono-sm">{{ term }}</span>
+            }
+          </div>
+        }
+
+        @if (res.summary) {
+          <p class="body-sm gv4-muted-p">{{ res.summary }}</p>
+        }
+
+        @if ((res.nodes ?? []).length === 0) {
+          <z-empty-state title="Keine passenden Knoten gefunden">
+            Passe die GQL-Filterkriterien an oder wähle eines der Presets oben aus.
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="GQL-Abfrageergebnisse">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Node ID</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Subsystem</th>
+                  <th scope="col" zNum>PageRank</th>
+                  <th scope="col" zNum>Degree</th>
+                  <th scope="col" zNum>Complexity</th>
+                  <th scope="col" zNum>Commits</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (node of res.nodes ?? []; track node.id) {
+                  <tr
+                    class="gv4-click-row"
+                    tabindex="0"
+                    [attr.aria-label]="'Knoten ' + node.id + ' inspizieren'"
+                    (click)="inspectNode.emit(node.id)"
+                    (keydown.enter)="inspectNode.emit(node.id)"
+                    (keydown.space)="$event.preventDefault(); inspectNode.emit(node.id)"
+                  >
+                    <td>
+                      <div class="gv4-cell-stack">
+                        <span class="mono-sm gv4-mono-break">{{ node.id }}</span>
+                        @if (node.label && node.label !== node.id) {
+                          <span class="caption z-muted">{{ node.label }}</span>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <z-badge [status]="nodeKindStatus(node.kind)">{{ node.kind }}</z-badge>
+                    </td>
+                    <td>
+                      <z-badge status="neutral">{{ node.subsystem || '—' }}</z-badge>
+                    </td>
+                    <td zNum>{{ formatDecimal3(node.pageRank) }}</td>
+                    <td zNum>
+                      {{ formatInt(node.degree) }}
+                      <span class="caption z-muted">({{ node.inDegree }}/{{ node.outDegree }})</span>
+                    </td>
+                    <td zNum>{{ formatInt(node.complexity) }}</td>
+                    <td zNum>{{ formatInt(node.commitCount) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      } @else if (!loadingGql()) {
+        <z-empty-state title="Bereit für strukturierte Graph-Abfragen">
+          Führe eine GQL-Abfrage aus oder klicke auf ein Preset, um Knoten nach Grad, PageRank, Komplexität, Commits oder fehlenden Tests zu filtern.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+</div>

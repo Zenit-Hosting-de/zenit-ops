@@ -507,4 +507,3 @@ func TestSearchReposWithOptions_RegexCaseGlobAndContext(t *testing.T) {
 		t.Fatal("expected error for invalid search regex")
 	}
 }
-

@@ -227,7 +227,7 @@
     >
       <div class="z-stack pipe-disclosure-body">
         @if (artifactsError()) {
-          <z-alert status="danger" title="Artefakte konnten nicht geladen werden">
+          <z-alert status="danger" role="alert" title="Artefakte konnten nicht geladen werden">
             {{ artifactsError() }}
           </z-alert>
         } @else if (loadingArtifacts() && !artRes) {

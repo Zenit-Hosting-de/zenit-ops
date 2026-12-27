@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 var managedWorktreeBases sync.Map // canonical baseDir string -> struct{}
@@ -192,12 +194,78 @@ func linkWorktreeDependencies(ctx context.Context, repoRoot, wtRoot string) {
 		if parentInfo, pErr := os.Stat(filepath.Dir(dst)); pErr != nil || !parentInfo.IsDir() {
 			continue
 		}
-		// Only link if git ignores this path so git status stays completely clean
-		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", "--", filepath.ToSlash(rel)); ignErr != nil {
+		// Only link if git ignores this path so git status stays completely clean.
+		relSlash := strings.TrimRight(filepath.ToSlash(rel), "/")
+		if relSlash == "" {
 			continue
+		}
+		if _, ignErr := runGit(ctx, wtRoot, "check-ignore", "-q", "--", relSlash); ignErr != nil {
+			// Directory-only .gitignore patterns like "node_modules/" do not match before
+			// the directory exists (or for a symlink), so probe with a trailing slash.
+			if !isWorktreeDirIgnored(ctx, wtRoot, relSlash) {
+				continue
+			}
+			// Git does not treat a symlink to a directory as matching a trailing-slash
+			// directory rule; add an anchored local exclude so git status stays clean.
+			if err := ensureGitInfoExclude(ctx, wtRoot, "/"+relSlash); err != nil {
+				continue
+			}
 		}
 		_ = os.Symlink(src, dst)
 	}
+}
+
+func isWorktreeDirIgnored(ctx context.Context, wtRoot, relSlash string) bool {
+	res, err := RunGit(ctx, RunOptions{
+		Dir:     wtRoot,
+		Timeout: DefaultGitTimeout,
+		Stdin:   bytes.NewBufferString(relSlash + "/\x00"),
+	}, "check-ignore", "-v", "-z", "--stdin")
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(res.Stdout, "\x00")
+	if len(parts) < 4 {
+		return false
+	}
+	pattern := parts[2]
+	if pattern == "" || strings.HasPrefix(pattern, "!") {
+		return false
+	}
+	// Contents-only rules (e.g. "node_modules/*" or "node_modules/**") do not ignore
+	// the directory entry itself, so avoid linking a symlink that represents the directory.
+	if strings.HasSuffix(pattern, "/*") || strings.HasSuffix(pattern, "/**") {
+		return false
+	}
+	return true
+}
+
+func ensureGitInfoExclude(ctx context.Context, wtRoot, pattern string) error {
+	commonDir := probeGitCommonDir(ctx, wtRoot)
+	if commonDir == "" {
+		return errors.New("could not resolve git common dir")
+	}
+	excludePath := filepath.Join(commonDir, "info", "exclude")
+	existingBytes, err := os.ReadFile(excludePath)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	existing := string(existingBytes)
+	bare := strings.TrimPrefix(pattern, "/")
+	for _, line := range strings.Split(existing, "\n") {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if trimmed == pattern || trimmed == bare {
+			return nil
+		}
+	}
+	var sb strings.Builder
+	sb.WriteString(existing)
+	if existing != "" && !strings.HasSuffix(existing, "\n") {
+		sb.WriteByte('\n')
+	}
+	sb.WriteString(pattern)
+	sb.WriteByte('\n')
+	return fsutil.WriteFileAtomicWithDir(excludePath, []byte(sb.String()), 0o755, 0o644)
 }
 
 // RemoveWorktree removes an isolated worktree directory cleanly without touching the main repo.

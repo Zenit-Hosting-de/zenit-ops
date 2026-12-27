@@ -1,0 +1,251 @@
+<z-panel title="Live-MCP-Gesundheitscheck &amp; Tool-Playground" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (probeResults().length > 0) {
+      <z-badge status="success" [dot]="true">{{ probeOkCount() }} OK</z-badge>
+      @if (probeErrorCount() > 0) {
+        <z-badge status="danger" [dot]="true">{{ probeErrorCount() }} Fehler</z-badge>
+      }
+    }
+    @if (mcpTools().length > 0) {
+      <z-badge status="info">{{ mcpTools().length }} native Tools</z-badge>
+    }
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="probingMcp()"
+      (click)="runMcpProbe.emit()"
+    >
+      <z-icon name="monitor_heart" size="sm" />
+      Konfigurierte MCP-Server live testen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <div class="z-stack es-stack-tight">
+      <div class="es-section-heading">
+        <span class="title-sm">Live MCP Prober (JSON-RPC Handshake &amp; Tool-Discovery)</span>
+        <span class="caption z-muted">
+          Startet konfigurierte MCP-Server kurz an, führt <span class="z-mono">initialize</span> &amp; <span class="z-mono">tools/list</span> aus und misst die Antwortzeit.
+        </span>
+      </div>
+
+      @if (probeError(); as pErr) {
+        <z-alert status="danger" role="alert" icon="error" title="MCP-Probing fehlgeschlagen">
+          {{ pErr }}
+        </z-alert>
+      }
+
+      @if (probingMcp() && probeResults().length === 0) {
+        <p class="body-sm z-muted es-note">
+          Führe Live-JSON-RPC-Handshake gegen konfigurierte MCP-Server aus…
+        </p>
+      } @else if (probeResults().length === 0) {
+        <p class="body-sm z-muted es-note">
+          Noch kein Live-Check durchgeführt. Klicke oben auf „Konfigurierte MCP-Server live testen“, um Erreichbarkeit, Latenz, Protokollversion und verfügbare Tools zu prüfen.
+        </p>
+      } @else {
+        <div class="es-probe-grid">
+          @for (probe of probeResults(); track probe.id) {
+            <article
+              class="es-probe-card"
+              [class.es-probe-card--ok]="probe.ok"
+              [class.es-probe-card--err]="!probe.ok"
+            >
+              <div class="es-row-between">
+                <div class="z-cluster">
+                  <span class="title-sm">{{ probe.name || probe.id }}</span>
+                  @if (probe.id && probe.name && probe.id !== probe.name) {
+                    <span class="mono-sm z-subtle">{{ probe.id }}</span>
+                  }
+                </div>
+
+                <div class="z-cluster">
+                  <z-badge [status]="probe.ok ? 'success' : 'danger'" [dot]="true">
+                    {{ probe.ok ? 'OK' : 'Fehler' }}
+                  </z-badge>
+                  <z-badge status="neutral">{{ formatNumber(probe.latencyMs) }}&nbsp;ms</z-badge>
+                </div>
+              </div>
+
+              <div class="z-cluster">
+                @if (probe.protocolVersion) {
+                  <z-badge status="info">MCP {{ probe.protocolVersion }}</z-badge>
+                }
+                @if (probe.serverName) {
+                  <z-badge status="neutral">
+                    {{ probe.serverName }}{{ probe.serverVersion ? ' v' + probe.serverVersion : '' }}
+                  </z-badge>
+                }
+                <z-badge [status]="probe.toolCount > 0 ? 'success' : 'neutral'">
+                  {{ formatNumber(probe.toolCount) }} Tools entdeckt
+                </z-badge>
+              </div>
+
+              <pre class="es-cmd-line mono-sm">{{ formatProbeCommand(probe) }}</pre>
+
+              @if (probe.error) {
+                <z-alert status="danger" role="alert" icon="error" title="Handshake-Fehler">
+                  {{ probe.error }}
+                </z-alert>
+              }
+
+              @if ((probe.tools ?? []).length > 0) {
+                <z-disclosure
+                  title="Entdeckte Tools anzeigen"
+                  [summary]="formatNumber((probe.tools ?? []).length) + '\u00a0Tools'"
+                >
+                  <div class="es-chip-list es-disclosure-body">
+                    @for (toolName of probe.tools ?? []; track toolName) {
+                      <z-badge status="neutral">{{ toolName }}</z-badge>
+                    }
+                  </div>
+                </z-disclosure>
+              }
+            </article>
+          }
+        </div>
+      }
+    </div>
+
+    <hr class="ops-divider" />
+
+    <div class="es-playground-box">
+      <div class="es-section-heading">
+        <div class="z-cluster">
+          <z-icon name="terminal" size="sm" />
+          <span class="title-sm">Interaktiver MCP Tool-Playground</span>
+          @if (mcpTools().length > 0) {
+            <z-badge status="info" [dot]="true">{{ mcpTools().length }} Tools bereit</z-badge>
+          }
+        </div>
+
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [loading]="loadingMcpInfo()"
+          (click)="loadMcpTools.emit()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Tool-Liste laden
+        </button>
+      </div>
+
+      @if (mcpTools().length === 0 && !loadingMcpInfo()) {
+        <p class="body-sm z-muted es-note">
+          Keine nativen Zenit-Ops-MCP-Tools geladen. Klicke auf „Tool-Liste laden“, um den aktuellen Tool-Katalog abzurufen.
+        </p>
+      } @else {
+        <div class="ops-grid-2">
+          <z-field
+            label="Natives Zenit Ops MCP-Tool auswählen"
+            for="es-playground-tool"
+            [hint]="selectedPlaygroundToolInfo()?.description || 'Wähle eines der nativen MCP-Tools für einen Live-Test im aktuellen Workspace.'"
+          >
+            <z-select size="sm">
+              <select
+                id="es-playground-tool"
+                name="playgroundTool"
+                [ngModel]="selectedPlaygroundTool()"
+                (ngModelChange)="playgroundToolChange.emit($event)"
+              >
+                @for (tool of mcpTools(); track tool.name) {
+                  <option [value]="tool.name">
+                    {{ tool.name }} [{{ tool.category }}]
+                  </option>
+                }
+              </select>
+            </z-select>
+          </z-field>
+
+          <div class="z-stack es-playground-actions">
+            @if (selectedPlaygroundToolInfo(); as info) {
+              <div class="z-cluster">
+                <z-badge status="info">{{ info.category }}</z-badge>
+                <span class="mono-sm z-subtle">{{ info.name }}</span>
+              </div>
+            }
+            <div class="z-cluster">
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="runningPlaygroundTool()"
+                [disabled]="!selectedPlaygroundTool()"
+                (click)="runPlaygroundTool.emit()"
+              >
+                <z-icon name="play_arrow" size="sm" />
+                Tool ausführen
+              </button>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [disabled]="!selectedPlaygroundTool()"
+                (click)="resetPlaygroundArgs.emit()"
+              >
+                Standard-JSON einsetzen
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <z-field
+          label="JSON-Argumente"
+          for="es-playground-args"
+          hint="Gültiges JSON-Objekt für den Tool-Aufruf (z. B. {} oder tool-spezifische Parameter)."
+        >
+          <textarea
+            zInput
+            class="es-mono-textarea"
+            id="es-playground-args"
+            name="playgroundArgs"
+            rows="4"
+            [ngModel]="playgroundArgsJson()"
+            (ngModelChange)="playgroundArgsJsonChange.emit($event)"
+            placeholder="{}"
+          ></textarea>
+        </z-field>
+
+        @if (playgroundError(); as pgErr) {
+          <z-alert status="danger" role="alert" icon="error" title="Tool-Aufruf fehlgeschlagen">
+            {{ pgErr }}
+          </z-alert>
+        }
+
+        @if (playgroundResult(); as pgRes) {
+          <div class="es-playground-out">
+            <div class="es-row-between">
+              <div class="z-cluster">
+                <z-badge [status]="pgRes.ok ? 'success' : 'danger'" [dot]="true">
+                  {{ pgRes.ok ? 'OK' : 'Fehler' }}
+                </z-badge>
+                <span class="mono-sm">{{ pgRes.tool }}</span>
+                <z-badge status="neutral">{{ formatNumber(pgRes.durationMs) }}&nbsp;ms</z-badge>
+              </div>
+
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="copyOutput.emit({ text: formatToolOutput(pgRes.output), label: pgRes.tool + ' Ausgabe' })"
+              >
+                <z-icon name="content_copy" size="sm" />
+                Ausgabe kopieren
+              </button>
+            </div>
+
+            @if (pgRes.error) {
+              <z-alert status="danger" role="alert" icon="error" title="Fehlerantwort">
+                {{ pgRes.error }}
+              </z-alert>
+            }
+
+            <pre class="ops-code-box mono-sm es-wrap-code">{{ formatToolOutput(pgRes.output) }}</pre>
+          </div>
+        }
+      }
+    </div>
+  </div>
+</z-panel>

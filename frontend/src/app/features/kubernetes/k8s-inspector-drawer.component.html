@@ -1,0 +1,77 @@
+@let activeTarget = target();
+<div
+  class="k8s-drawer-backdrop"
+  role="dialog"
+  aria-modal="true"
+  [attr.aria-label]="'Kubernetes Inspektor ' + activeTarget.kind + ' ' + activeTarget.name"
+  (click)="close.emit()"
+>
+  <aside class="k8s-drawer" (click)="$event.stopPropagation()">
+    <div class="k8s-drawer__head">
+      <div class="z-stack k8s-drawer__title-stack">
+        <div class="z-cluster">
+          <z-badge status="info">{{ resourceKindLabel(activeTarget.kind) }}</z-badge>
+          <span class="title-sm z-mono">{{ activeTarget.namespace }}/{{ activeTarget.name }}</span>
+        </div>
+        <span class="caption z-mono z-muted">Kontext: {{ selectedContext() }}</span>
+      </div>
+
+      <button zBtn="ghost" size="sm" type="button" (click)="close.emit()">
+        <z-icon name="close" size="sm" />
+        Schließen
+      </button>
+    </div>
+
+    <div class="k8s-drawer__bar">
+      <z-segment
+        ariaLabel="Inspektor-Ansicht"
+        [options]="inspectorModeOptions"
+        [value]="mode()"
+        (valueChange)="modeChange.emit($event)"
+      />
+
+      <div class="z-cluster">
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loading()"
+          (click)="refresh.emit()"
+        >
+          @if (!loading()) {
+            <z-icon name="refresh" size="sm" />
+          }
+          Aktualisieren
+        </button>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          [disabled]="!content()"
+          (click)="copy.emit()"
+        >
+          <z-icon name="content_copy" size="sm" />
+          Kopieren
+        </button>
+      </div>
+    </div>
+
+    <div class="k8s-drawer__body">
+      @if (loading()) {
+        <p class="body-sm z-muted k8s-drawer__loading">
+          Lade {{ mode() === 'yaml' ? 'YAML-Manifest' : 'kubectl describe' }}…
+        </p>
+      } @else if (error()) {
+        <z-alert status="danger" role="alert" title="Inspektor-Abfrage fehlgeschlagen">
+          {{ error() }}
+        </z-alert>
+      } @else if (content()) {
+        <pre class="ops-code-box mono-sm k8s-drawer__pre">{{ content() }}</pre>
+      } @else {
+        <z-empty-state title="Keine Ausgabe">
+          Für diese Ressource wurde keine Ausgabe zurückgegeben.
+        </z-empty-state>
+      }
+    </div>
+  </aside>
+</div>

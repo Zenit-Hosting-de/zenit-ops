@@ -1,0 +1,110 @@
+.es-stack-tight {
+  gap: var(--space-2);
+}
+
+.es-section-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.es-note {
+  margin: 0;
+}
+
+.es-probe-grid {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 820px) {
+  .es-probe-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.es-probe-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-md);
+  align-content: start;
+  min-width: 0;
+}
+
+.es-probe-card--ok {
+  border-left-color: var(--success);
+}
+
+.es-probe-card--err {
+  border-left-color: var(--danger);
+}
+
+.es-row-between {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.es-cmd-line {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.es-disclosure-body {
+  padding-top: var(--space-2);
+}
+
+.es-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.es-playground-box {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+}
+
+.es-playground-actions {
+  gap: var(--space-2);
+  align-content: end;
+}
+
+.es-mono-textarea {
+  font-family: var(--font-mono);
+}
+
+.es-playground-out {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.es-wrap-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}

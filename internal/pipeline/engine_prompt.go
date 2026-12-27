@@ -251,9 +251,13 @@ func snapshotPipelineDirtyFiles(dir string) map[string]string {
 }
 
 func isEphemeralReadOnlyPath(raw string) bool {
-	p := strings.ToLower(filepath.ToSlash(strings.TrimSpace(raw)))
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	p := strings.ToLower(filepath.ToSlash(filepath.Clean(trimmed)))
 	p = strings.TrimPrefix(p, "./")
-	if p == "" {
+	if p == "" || p == "." {
 		return true
 	}
 	base := filepath.Base(p)
@@ -267,8 +271,8 @@ func isEphemeralReadOnlyPath(raw string) bool {
 		}
 	}
 	for _, prefix := range []string{
-		".zenit-graph/", ".agent/", ".claude/", ".cursor/", ".angular/", ".cache/",
-		"state/", "logs/", "bin/", "obj/", "dist/", "coverage/", "testresults/", "node_modules/",
+		".zenit-graph/", ".angular/", ".cache/",
+		"state/", "logs/", "coverage/", "testresults/",
 	} {
 		if strings.HasPrefix(p, prefix) || strings.Contains(p, "/"+prefix) {
 			return true

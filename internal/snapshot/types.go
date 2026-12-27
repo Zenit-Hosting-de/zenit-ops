@@ -15,19 +15,19 @@ const BundleSchemaVersion = "zenit-ops-blueprint/v1"
 // WorkspaceBundle is a 100% secret-free portable JSON snapshot of a Zenit Ops workspace setup
 // (policies, pinned ADRs/memory, custom services, API requests, layers) ready for team sharing or backup.
 type WorkspaceBundle struct {
-	SchemaVersion string                   `json:"schemaVersion"`
-	ExportedAt    time.Time                `json:"exportedAt"`
-	SourceVersion string                   `json:"sourceVersion"`
-	WorkspaceName string                   `json:"workspaceName"`
-	Group         string                   `json:"group,omitempty"`
-	Description   string                   `json:"description,omitempty"`
-	DefaultProv   string                   `json:"defaultProvider,omitempty"`
-	Policy        config.PolicyConfig      `json:"policy"`
-	Layers        []PortableLayer          `json:"layers"`
-	PinnedMemory  []memory.Entry           `json:"pinnedMemory"`
+	SchemaVersion  string                          `json:"schemaVersion"`
+	ExportedAt     time.Time                       `json:"exportedAt"`
+	SourceVersion  string                          `json:"sourceVersion"`
+	WorkspaceName  string                          `json:"workspaceName"`
+	Group          string                          `json:"group,omitempty"`
+	Description    string                          `json:"description,omitempty"`
+	DefaultProv    string                          `json:"defaultProvider,omitempty"`
+	Policy         config.PolicyConfig             `json:"policy"`
+	Layers         []PortableLayer                 `json:"layers"`
+	PinnedMemory   []memory.Entry                  `json:"pinnedMemory"`
 	CustomServices []devstack.CreateServiceRequest `json:"customServices"`
-	SavedRequests []apistudio.SavedRequest `json:"savedRequests"`
-	RedactedNotes []string                 `json:"redactedNotes"`
+	SavedRequests  []apistudio.SavedRequest        `json:"savedRequests"`
+	RedactedNotes  []string                        `json:"redactedNotes"`
 }
 
 // PortableLayer stores relative path & role metadata without leaking machine-specific absolute paths.

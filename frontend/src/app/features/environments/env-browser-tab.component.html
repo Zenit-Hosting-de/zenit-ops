@@ -37,6 +37,8 @@
                     zBtn="ghost"
                     size="sm"
                     type="button"
+                    title="Zugangsdaten löschen"
+                    aria-label="Zugangsdaten löschen"
                     (click)="deleteCredential(cred.id)"
                   >
                     <z-icon name="delete" size="sm" />
@@ -230,7 +232,11 @@
 
       @if (browserTestResult(); as res) {
         <div class="z-stack env-result-block">
-          <z-alert [status]="res.status === 'failed' || res.status === 'error' ? 'danger' : 'success'">
+          <z-alert
+            [status]="res.status === 'failed' || res.status === 'error' ? 'danger' : 'success'"
+            [attr.role]="res.status === 'failed' || res.status === 'error' ? 'alert' : 'status'"
+            [attr.aria-live]="res.status === 'failed' || res.status === 'error' ? null : 'polite'"
+          >
             <div class="z-cluster">
               <strong>{{ res.mode === 'ai_qa' ? 'KI Browser-QA Agent' : 'Headless Browser Audit' }}</strong>
               <z-badge status="neutral">{{ res.status }}</z-badge>

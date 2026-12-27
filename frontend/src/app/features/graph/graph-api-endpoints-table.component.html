@@ -1,0 +1,135 @@
+<z-panel title="Alle API-Endpoints &amp; Verbindungen (Detail-Tabelle)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="neutral">
+      {{ formatInt(endpoints().length) }} / {{ formatInt(totalCount()) }} angezeigt
+    </z-badge>
+  </div>
+
+  @if (endpoints().length === 0) {
+    <p class="body-sm gac-muted-p">Keine Einträge für die gewählten Filter.</p>
+  } @else {
+    <z-table-container ariaLabel="API-Verbindungen Detail-Tabelle">
+      <table zTable>
+        <caption class="gac-sr-only">Alle API-Endpoints und Verbindungen</caption>
+        <thead>
+          <tr>
+            <th scope="col">Status</th>
+            <th scope="col">Methode</th>
+            <th scope="col">Endpoint-Pfad</th>
+            <th scope="col">Gruppe</th>
+            <th scope="col" zNum>Caller</th>
+            <th scope="col">Frontend-Dateien</th>
+            <th scope="col">Backend-Handler</th>
+            <th scope="col">Aktion</th>
+          </tr>
+        </thead>
+        <tbody>
+          @for (ep of endpoints(); track ep.id) {
+            <tr
+              class="gac-table-row"
+              [class.gac-table-row--selected]="selectedEndpointId() === ep.id"
+              tabindex="0"
+              (click)="selectEndpoint.emit(ep)"
+              (keydown.enter)="onRowKeydownEnter($event, ep)"
+              (keydown.space)="onRowKeydownSpace($event)"
+              (keyup.space)="onRowKeyupSpace($event, ep)"
+            >
+              <td>
+                <div class="z-cluster">
+                  <z-badge [status]="endpointStatusBadge(ep.status)" [dot]="true">
+                    {{ statusShortLabel(ep.status) }}
+                  </z-badge>
+                  @if (selectedEndpointId() === ep.id) {
+                    <span class="gac-sr-only">(Ausgewählt)</span>
+                  }
+                  @if ((ep.mismatchDetails ?? []).length > 0 && ep.status === 'matched') {
+                    <z-badge status="warning" [title]="(ep.mismatchDetails ?? []).join(' | ')">
+                      Param-Konflikt
+                    </z-badge>
+                  }
+                </div>
+              </td>
+              <td>
+                <span [class]="verbPillClass(ep.method)">{{ ep.method || 'ANY' }}</span>
+              </td>
+              <td>
+                <div class="z-stack gac-stack-2xs">
+                  <span class="mono-sm gac-break">{{ ep.path }}</span>
+                  @if (ep.backendLayer) {
+                    <span class="caption z-muted">Layer: {{ ep.backendLayer }}</span>
+                  }
+                </div>
+              </td>
+              <td>
+                <z-badge status="neutral">{{ ep.group }}</z-badge>
+              </td>
+              <td zNum>{{ formatInt((ep.frontendCallers ?? []).length) }}</td>
+              <td>
+                @if (firstCaller(ep); as caller) {
+                  <div class="z-stack gac-stack-2xs">
+                    <span class="mono-sm gac-break">
+                      {{ shortPath(caller.file) }}{{ caller.line ? ':' + caller.line : '' }}
+                    </span>
+                    @if ((ep.frontendCallers ?? []).length > 1) {
+                      <span class="caption z-muted">
+                        +{{ (ep.frontendCallers ?? []).length - 1 }} weitere
+                      </span>
+                    }
+                  </div>
+                } @else {
+                  <span class="caption z-muted">—</span>
+                }
+              </td>
+              <td>
+                @if (ep.backendHandler || ep.backendFile) {
+                  <div class="z-stack gac-stack-2xs">
+                    @if (ep.backendHandler) {
+                      <span class="mono-sm">{{ ep.backendHandler }}</span>
+                    }
+                    @if (ep.backendFile) {
+                      <span class="caption z-mono z-muted">
+                        {{ shortPath(ep.backendFile) }}{{ ep.backendLine ? ':' + ep.backendLine : '' }}
+                      </span>
+                    }
+                  </div>
+                } @else {
+                  <span class="caption gac-route-missing">Route fehlt</span>
+                }
+              </td>
+              <td>
+                <div class="z-cluster">
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    [iconOnly]="true"
+                    type="button"
+                    title="Im API-Studio testen"
+                    [attr.aria-label]="
+                      'Endpunkt ' + (ep.method || 'ANY') + ' ' + ep.path + ' im API-Studio testen'
+                    "
+                    (click)="$event.stopPropagation(); openApiStudio.emit(ep)"
+                  >
+                    <z-icon name="api" size="sm" aria-hidden="true" />
+                  </button>
+                  <button
+                    zBtn="ghost"
+                    size="sm"
+                    [iconOnly]="true"
+                    type="button"
+                    title="Mit API-Architekt prüfen"
+                    [attr.aria-label]="
+                      'Endpunkt ' + (ep.method || 'ANY') + ' ' + ep.path + ' mit API-Architekt prüfen'
+                    "
+                    (click)="$event.stopPropagation(); checkWithArchitect.emit(ep)"
+                  >
+                    <z-icon name="psychology" size="sm" aria-hidden="true" />
+                  </button>
+                </div>
+              </td>
+            </tr>
+          }
+        </tbody>
+      </table>
+    </z-table-container>
+  }
+</z-panel>

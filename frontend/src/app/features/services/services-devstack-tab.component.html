@@ -1,6 +1,6 @@
 <div class="z-stack">
   @if (error(); as sErr) {
-    <z-alert status="danger" icon="error" title="Services konnten nicht geladen werden">
+    <z-alert status="danger" role="alert" icon="error" title="Services konnten nicht geladen werden">
       {{ sErr }}
       <button
         zBtn="secondary"
@@ -167,7 +167,7 @@
                 </div>
 
                 @if (svc.lastError) {
-                  <div class="svc-error-line mono-sm">
+                  <div class="svc-error-line mono-sm" role="alert">
                     <strong>Letzter Fehler{{ svc.exitCode != null ? ' (Exit ' + svc.exitCode + ')' : '' }}:</strong>
                     {{ svc.lastError }}
                   </div>

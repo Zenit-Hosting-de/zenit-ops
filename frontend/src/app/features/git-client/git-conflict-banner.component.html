@@ -1,0 +1,301 @@
+@if (status(); as st) {
+  <section class="gcb-banner" role="alert" aria-label="Aktive Git-Konflikte">
+    <div class="gcb-head">
+      <div class="z-cluster">
+        <z-icon name="warning" size="sm" />
+        <span class="title-sm">{{ conflictBannerTitle(st) }}</span>
+        @if (st.inProgressOp) {
+          <z-badge status="danger">{{ opLabel(st.inProgressOp) }} aktiv</z-badge>
+        }
+        <z-badge status="warning">{{ st.conflicted.length }} Konfliktdatei(en)</z-badge>
+      </div>
+
+      <div class="z-cluster">
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="controllingOp() === 'continue'"
+          [disabled]="controllingOp() !== ''"
+          (click)="runControlOp('continue')"
+        >
+          <z-icon name="play_arrow" size="sm" />
+          Fortsetzen (--continue)
+        </button>
+
+        @if (canSkipOp(st.inProgressOp)) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="controllingOp() === 'skip'"
+            [disabled]="controllingOp() !== ''"
+            (click)="runControlOp('skip')"
+          >
+            <z-icon name="skip_next" size="sm" />
+            Überspringen (--skip)
+          </button>
+        }
+
+        <button
+          zBtn="danger"
+          size="sm"
+          type="button"
+          [loading]="controllingOp() === 'abort'"
+          [disabled]="controllingOp() !== ''"
+          (click)="runControlOp('abort')"
+        >
+          <z-icon name="close" size="sm" />
+          Abbrechen (--abort)
+        </button>
+      </div>
+    </div>
+
+    @if (st.inProgressOp === 'rebase') {
+      <z-alert
+        status="warning"
+        icon="swap_horiz"
+        title="Rebase aktiv: Ours &amp; Theirs sind vertauscht!"
+      >
+        Während eines <strong>Git Rebase</strong> bezeichnet <strong>Ours (:2:)</strong> den Ziel-/Upstream-Branch, auf den neu aufgesetzt wird, und <strong>Theirs (:3:)</strong> deinen aktuell eingespielten Commit. Prüfe die Zuordnung am besten im 3-Way Konflikt-Editor.
+      </z-alert>
+    }
+
+    @if (st.conflicted.length > 0) {
+      <div class="gcb-list">
+        @for (cf of st.conflicted; track cf.path) {
+          <div
+            class="gcb-row"
+            [class.gcb-row--editing]="editingPath() === cf.path"
+          >
+            <button
+              type="button"
+              class="gcb-path mono-sm"
+              (click)="inspectFile.emit(cf.path)"
+            >
+              <z-badge status="danger">U</z-badge>
+              <span>{{ cf.path }}</span>
+            </button>
+
+            <div class="z-cluster">
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="loadingDetailPath() === cf.path"
+                [disabled]="loadingDetailPath() !== '' && loadingDetailPath() !== cf.path"
+                (click)="toggleThreeWayEditor(cf.path)"
+              >
+                <z-icon name="compare" size="sm" />
+                {{ editingPath() === cf.path ? 'Editor schließen' : '3-Way Konflikt-Editor' }}
+              </button>
+
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [title]="st.inProgressOp === 'rebase' ? 'Ours (:2: = Ziel-/Upstream-Branch während Rebase)' : 'Ours (:2: = aktueller Branch)'"
+                [loading]="resolvingConflict() === cf.path + '::ours'"
+                [disabled]="resolvingConflict() !== ''"
+                (click)="resolveConflictFile(cf.path, 'ours')"
+              >
+                {{ st.inProgressOp === 'rebase' ? 'Ours (Upstream)' : 'Ours' }}
+              </button>
+
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [title]="st.inProgressOp === 'rebase' ? 'Theirs (:3: = dein rebaseter Commit)' : 'Theirs (:3: = eingehende Änderung)'"
+                [loading]="resolvingConflict() === cf.path + '::theirs'"
+                [disabled]="resolvingConflict() !== ''"
+                (click)="resolveConflictFile(cf.path, 'theirs')"
+              >
+                {{ st.inProgressOp === 'rebase' ? 'Theirs (Commit)' : 'Theirs' }}
+              </button>
+
+              <button
+                zBtn="secondary"
+                size="sm"
+                type="button"
+                [loading]="resolvingConflict() === cf.path + '::mark_resolved'"
+                [disabled]="resolvingConflict() !== ''"
+                (click)="resolveConflictFile(cf.path, 'mark_resolved')"
+              >
+                <z-icon name="check" size="sm" />
+                Als gelöst markieren
+              </button>
+
+              <button
+                zBtn="primary"
+                size="sm"
+                type="button"
+                [loading]="solvingConflictAI() === cf.path"
+                [disabled]="solvingConflictAI() !== ''"
+                (click)="solveConflictWithAI(cf.path)"
+              >
+                <z-icon name="auto_awesome" size="sm" />
+                Mit KI lösen
+              </button>
+            </div>
+          </div>
+        }
+      </div>
+
+      @if (editingPath()) {
+        <div class="gcb-editor" role="region" aria-label="3-Way Konflikt-Editor">
+          <div class="gcb-editor-head">
+            <div class="z-cluster">
+              <z-icon name="compare" size="sm" />
+              <span class="title-sm">3-Way Konflikt-Editor</span>
+              <span class="mono-sm">{{ editingPath() }}</span>
+              @if (conflictDetail()?.conflictType; as cType) {
+                <z-badge status="warning">{{ cType }}</z-badge>
+              }
+            </div>
+            <button zBtn="ghost" size="sm" type="button" (click)="closeThreeWayEditor()">
+              <z-icon name="close" size="sm" />
+              Schließen
+            </button>
+          </div>
+
+          @if (detailError()) {
+            <z-alert status="danger" role="alert" title="Konfliktdetails konnten nicht geladen werden" icon="error">
+              {{ detailError() }}
+            </z-alert>
+          } @else if (loadingDetailPath()) {
+            <p class="body-sm z-muted gcb-loading-note">Lade Base / Ours / Theirs für {{ editingPath() }} …</p>
+          } @else if (conflictDetail(); as detail) {
+            @if (detail.oursTheirsSwapped) {
+              <z-alert
+                status="warning"
+                icon="swap_horiz"
+                title="Achtung: Ours &amp; Theirs sind in diesem Rebase vertauscht"
+              >
+                <strong>Ours (:2:)</strong> = {{ detail.oursLabel || 'Ziel-/Upstream-Branch' }} ·
+                <strong>Theirs (:3:)</strong> = {{ detail.theirsLabel || 'Dein rebaseter Commit' }}.
+              </z-alert>
+            }
+
+            <div class="gcb-three-way">
+              <div class="gcb-pane">
+                <div class="gcb-pane-head">
+                  <span class="title-sm">Base (:1:)</span>
+                  @if (detail.hasBase) {
+                    <button zBtn="ghost" size="sm" type="button" (click)="applyConflictSource('base')">
+                      Übernehmen
+                    </button>
+                  } @else {
+                    <z-badge status="neutral">Nicht vorhanden</z-badge>
+                  }
+                </div>
+                <pre class="gcb-pane-pre mono-sm">{{ detail.hasBase ? detail.base : '(Keine gemeinsame Basis-Version vorhanden)' }}</pre>
+              </div>
+
+              <div class="gcb-pane">
+                <div class="gcb-pane-head">
+                  <span class="title-sm">{{ detail.oursLabel || 'Ours (:2:)' }}</span>
+                  @if (detail.hasOurs) {
+                    <button zBtn="secondary" size="sm" type="button" (click)="applyConflictSource('ours')">
+                      Übernehmen
+                    </button>
+                  } @else {
+                    <z-badge status="warning">Gelöscht / Leer</z-badge>
+                  }
+                </div>
+                <pre class="gcb-pane-pre mono-sm">{{ detail.hasOurs ? detail.ours : '(In Ours gelöscht oder nicht vorhanden)' }}</pre>
+              </div>
+
+              <div class="gcb-pane">
+                <div class="gcb-pane-head">
+                  <span class="title-sm">{{ detail.theirsLabel || 'Theirs (:3:)' }}</span>
+                  @if (detail.hasTheirs) {
+                    <button zBtn="secondary" size="sm" type="button" (click)="applyConflictSource('theirs')">
+                      Übernehmen
+                    </button>
+                  } @else {
+                    <z-badge status="warning">Gelöscht / Leer</z-badge>
+                  }
+                </div>
+                <pre class="gcb-pane-pre mono-sm">{{ detail.hasTheirs ? detail.theirs : '(In Theirs gelöscht oder nicht vorhanden)' }}</pre>
+              </div>
+            </div>
+
+            <div class="gcb-resolved-wrap">
+              <div class="gcb-editor-head">
+                <div class="z-cluster">
+                  <span class="title-sm">Aufgelöster Dateiinhalt (editierbar)</span>
+                  @if (hasRemainingConflictMarkers()) {
+                    <z-badge status="danger" [dot]="true">Konfliktmarker (&lt;&lt;&lt;&lt;&lt;&lt;&lt;) noch vorhanden</z-badge>
+                  } @else {
+                    <z-badge status="success" [dot]="true">Keine Konfliktmarker erkannt</z-badge>
+                  }
+                </div>
+                <div class="z-cluster">
+                  @if (detail.hasOurs && detail.hasTheirs) {
+                    <button zBtn="ghost" size="sm" type="button" (click)="applyConflictSource('both')">
+                      Beide kombinieren
+                    </button>
+                  }
+                  <button zBtn="ghost" size="sm" type="button" (click)="applyConflictSource('working')">
+                    Arbeitsdatei zurücksetzen
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                zInput
+                class="gcb-resolved-textarea mono-sm"
+                rows="12"
+                [attr.aria-label]="'Aufgelöster Inhalt für ' + detail.path"
+                [ngModel]="resolvedContent()"
+                (ngModelChange)="resolvedContent.set($event)"
+              ></textarea>
+
+              <div class="z-cluster">
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="savingConflict() === 'stage'"
+                  [disabled]="savingConflict() !== ''"
+                  (click)="saveResolvedConflict(true)"
+                >
+                  <z-icon name="check_circle" size="sm" />
+                  Speichern &amp; Stagen
+                </button>
+
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [loading]="savingConflict() === 'save'"
+                  [disabled]="savingConflict() !== ''"
+                  (click)="saveResolvedConflict(false)"
+                >
+                  <z-icon name="save" size="sm" />
+                  Nur speichern
+                </button>
+
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [disabled]="savingConflict() !== ''"
+                  (click)="closeThreeWayEditor()"
+                >
+                  Abbrechen
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+    } @else {
+      <p class="body-sm">
+        Alle Konflikte wurden als gelöst markiert. Klicke auf
+        <strong>Fortsetzen (--continue)</strong>, um den Vorgang abzuschließen.
+      </p>
+    }
+  </section>
+}

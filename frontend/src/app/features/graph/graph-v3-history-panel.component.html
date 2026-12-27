@@ -1,0 +1,196 @@
+<div class="z-stack">
+  @if (historyError(); as err) {
+    <z-alert status="danger" title="Verlaufsdaten konnten nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (!historyReport() && !loadingHistory()) {
+    <z-panel title="Verlauf &amp; Architektur-Drift" headingLevel="2">
+      <z-empty-state title="Noch keine Verlaufsdaten geladen">
+        Verfolge Architektur-Note, Zyklen, Knotenwachstum und neue Hubs über mehrere Graph-Checkpoints hinweg.
+      </z-empty-state>
+    </z-panel>
+  } @else if (historyReport(); as rep) {
+    <!-- Delta Summary Banner -->
+    <z-alert
+      [status]="trendAlertStatus(rep.delta.trend)"
+      [title]="'Architektur-Trend: ' + trendLabel(rep.delta.trend)"
+      [icon]="trendIcon(rep.delta.trend)"
+    >
+      <div>
+        {{ rep.delta.summary || (rep.delta.hasBaseline ? 'Vergleich seit dem vorherigen Checkpoint.' : 'Erster Checkpoint erfasst — weitere Builds zeigen Architektur-Drift.') }}
+        @if (rep.delta.fromSha || rep.delta.toSha) {
+          <span class="mono-sm">
+            ({{ shortSha(rep.delta.fromSha) }} <span aria-hidden="true">→</span><span class="gv3-sr-only"> bis </span> {{ shortSha(rep.delta.toSha) }})
+          </span>
+        }
+      </div>
+
+      <div class="gv3-delta-strip">
+        <z-badge [status]="deltaStatus(rep.delta.healthDelta, true)">
+          Health {{ formatSigned(rep.delta.healthDelta) }}
+        </z-badge>
+        <z-badge [status]="deltaStatus(rep.delta.cyclesDelta, false)">
+          Zyklen {{ formatSigned(rep.delta.cyclesDelta) }}
+        </z-badge>
+        <z-badge status="neutral">
+          Knoten {{ formatSigned(rep.delta.nodesDelta) }}
+        </z-badge>
+        <z-badge status="neutral">
+          Kanten {{ formatSigned(rep.delta.edgesDelta) }}
+        </z-badge>
+        @if (rep.delta.violationsDelta !== 0) {
+          <z-badge [status]="deltaStatus(rep.delta.violationsDelta, false)">
+            Verstöße {{ formatSigned(rep.delta.violationsDelta) }}
+          </z-badge>
+        }
+      </div>
+    </z-alert>
+
+    <!-- New Hubs (if any) -->
+    @if ((rep.delta.newHubs ?? []).length > 0) {
+      <z-panel title="Neu entstandene Architektur-Hubs" headingLevel="3" [busy]="loadingHistory()">
+        <div class="z-cluster" zPanelActions>
+          <z-badge status="warning">{{ (rep.delta.newHubs ?? []).length }} neue Hubs</z-badge>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="highlightNewHubs.emit(rep.delta.newHubs ?? [])"
+          >
+            <z-icon name="hub" size="sm" />
+            Im Graph zeigen
+          </button>
+        </div>
+
+        <div class="gv3-chip-list">
+          @for (hubId of rep.delta.newHubs ?? []; track hubId) {
+            <button
+              type="button"
+              class="gv3-chip-btn mono-sm"
+              (click)="inspectNode.emit(hubId)"
+            >
+              <z-icon name="star" size="sm" />
+              {{ shortPath(hubId) }}
+              <span class="gv3-sr-only"> inspizieren</span>
+            </button>
+          }
+        </div>
+      </z-panel>
+    }
+
+    <!-- Trend Bar Chart (Pure CSS Tokens) -->
+    <z-panel title="Architektur-Trend-Balken (Health-Score je Checkpoint)" headingLevel="2" [busy]="loadingHistory()">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="neutral">{{ historyChronological().length }} Checkpoints</z-badge>
+        @if (rep.latest; as lat) {
+          <z-badge [status]="healthBadgeStatus(lat.healthScore)" [dot]="true">
+            Aktuell: {{ lat.healthGrade || '—' }} ({{ lat.healthScore }}/100)
+          </z-badge>
+        }
+      </div>
+
+      @if (historyChronological().length === 0) {
+        <z-empty-state title="Noch keine historischen Checkpoints vorhanden">
+          Baue den Code Knowledge Graph mindestens einmal, um Verlaufspunkte aufzuzeichnen.
+        </z-empty-state>
+      } @else {
+        <div class="z-stack">
+          <ul class="gv3-trend-chart" role="list" aria-label="Architektur Health-Score Verlauf">
+            @for (pt of historyChronological(); track pt.timestamp + '-' + $index) {
+              <li class="gv3-trend-item">
+                <button
+                  type="button"
+                  class="gv3-trend-col"
+                  [class.gv3-trend-col--selected]="selectedCheckpointTs() === pt.timestamp"
+                  [attr.aria-pressed]="selectedCheckpointTs() === pt.timestamp"
+                  [attr.aria-label]="checkpointAriaLabel(pt)"
+                  [title]="formatTimestamp(pt.timestamp) + ' · Score ' + pt.healthScore + '/100 · Zyklen ' + pt.cycleCount"
+                  (click)="selectCheckpoint.emit(pt)"
+                >
+                  <span class="caption z-mono" aria-hidden="true">{{ pt.healthScore }}</span>
+                  <div class="gv3-trend-track" aria-hidden="true">
+                    <div
+                      class="gv3-trend-bar"
+                      [class.gv3-trend-bar--success]="pt.healthScore >= 80"
+                      [class.gv3-trend-bar--info]="pt.healthScore >= 60 && pt.healthScore < 80"
+                      [class.gv3-trend-bar--warning]="pt.healthScore >= 40 && pt.healthScore < 60"
+                      [class.gv3-trend-bar--danger]="pt.healthScore < 40"
+                      [style.height.%]="clampPercent(pt.healthScore)"
+                    ></div>
+                  </div>
+                  <span class="caption z-mono z-muted" aria-hidden="true">{{ shortSha(pt.headSha) }}</span>
+                </button>
+              </li>
+            }
+          </ul>
+
+          <!-- Checkpoint Table with Horizontal Score Bars -->
+          <z-table-container ariaLabel="Historische Graph-Checkpoints">
+            <table zTable>
+              <caption class="gv3-sr-only">Historische Graph-Checkpoints</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Zeitpunkt</th>
+                  <th scope="col">Commit (SHA)</th>
+                  <th scope="col">Health-Score</th>
+                  <th scope="col" zNum>Zyklen</th>
+                  <th scope="col" zNum>Knoten</th>
+                  <th scope="col" zNum>Kanten</th>
+                  <th scope="col" zNum>Cache-Hit</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (pt of historyNewestFirst(); track pt.timestamp + '-' + $index) {
+                  <tr>
+                    <td class="mono-sm">{{ formatTimestamp(pt.timestamp) }}</td>
+                    <td>
+                      <div class="z-cluster">
+                        <span class="mono-sm">{{ shortSha(pt.headSha) }}</span>
+                        @if (pt.branch) {
+                          <z-badge status="neutral">{{ pt.branch }}</z-badge>
+                        }
+                      </div>
+                    </td>
+                    <td>
+                      <div class="gv3-meter-wrap">
+                        <z-badge [status]="healthBadgeStatus(pt.healthScore)">
+                          {{ pt.healthGrade || '—' }}
+                        </z-badge>
+                        <progress
+                          class="gv3-meter"
+                          [class.gv3-meter--success]="pt.healthScore >= 80"
+                          [class.gv3-meter--warning]="pt.healthScore >= 40 && pt.healthScore < 60"
+                          [class.gv3-meter--danger]="pt.healthScore < 40"
+                          max="100"
+                          [value]="clampPercent(pt.healthScore)"
+                          [attr.aria-label]="'Health-Score ' + formatTimestamp(pt.timestamp) + ': ' + pt.healthScore + ' von 100 Punkten'"
+                        ></progress>
+                        <span class="caption z-mono">{{ pt.healthScore }}/100</span>
+                      </div>
+                    </td>
+                    <td zNum>
+                      <z-badge [status]="pt.cycleCount > 0 ? 'danger' : 'success'">
+                        {{ formatInt(pt.cycleCount) }}
+                      </z-badge>
+                    </td>
+                    <td zNum>{{ formatInt(pt.nodeCount) }}</td>
+                    <td zNum>{{ formatInt(pt.edgeCount) }}</td>
+                    <td zNum>
+                      @if (pt.cacheHitRate !== undefined && pt.cacheHitRate !== null) {
+                        {{ formatRatioPercent(pt.cacheHitRate) }}&nbsp;%
+                      } @else {
+                        —
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        </div>
+      }
+    </z-panel>
+  }
+</div>

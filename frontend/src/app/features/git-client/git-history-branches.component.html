@@ -1,0 +1,45 @@
+<div class="ghc-stack">
+  @if (!workspaceId()) {
+    <z-panel title="Kein Workspace ausgewählt">
+      <z-empty-state title="Workspace wählen">
+        Bitte wähle links einen Workspace aus, um Git-Historie, Branches, Stashes, Remotes und Tags zu verwalten.
+      </z-empty-state>
+    </z-panel>
+  } @else {
+    @switch (mode()) {
+      @case ('history') {
+        <app-git-history-panel
+          [workspaceId]="workspaceId()"
+          [layerId]="layerId()"
+          (mutated)="mutated.emit()"
+        />
+      }
+      @case ('branches-stash') {
+        <app-git-branches-panel
+          [workspaceId]="workspaceId()"
+          [layerId]="layerId()"
+          [instances]="instances()"
+          (mutated)="mutated.emit()"
+        />
+        <app-git-stash-panel
+          [workspaceId]="workspaceId()"
+          [layerId]="layerId()"
+          (mutated)="mutated.emit()"
+        />
+      }
+      @case ('remotes-tags') {
+        <app-git-remotes-panel
+          [workspaceId]="workspaceId()"
+          [layerId]="layerId()"
+          (mutated)="mutated.emit()"
+        />
+        <app-git-tags-panel
+          [workspaceId]="workspaceId()"
+          [layerId]="layerId()"
+          [instances]="instances()"
+          (mutated)="mutated.emit()"
+        />
+      }
+    }
+  }
+</div>

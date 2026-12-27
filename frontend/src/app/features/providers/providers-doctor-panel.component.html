@@ -1,0 +1,163 @@
+<z-panel title="System-Doctor &amp; Diagnose" headingLevel="2" [busy]="loadingDoctor()">
+  <div class="z-cluster" zPanelActions>
+    @if (doctorReport(); as rep) {
+      <z-badge status="success" [dot]="true">{{ rep.summary.pass }} OK</z-badge>
+      <z-badge
+        [status]="rep.summary.warn > 0 ? 'warning' : 'neutral'"
+        [dot]="rep.summary.warn > 0"
+      >
+        {{ rep.summary.warn }} Hinweise
+      </z-badge>
+      <z-badge
+        [status]="rep.summary.fail > 0 ? 'danger' : 'neutral'"
+        [dot]="rep.summary.fail > 0"
+      >
+        {{ rep.summary.fail }} Fehler
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingDoctor()"
+      (click)="refreshDoctor.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Erneut prüfen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    @if (loadingDoctor() && !doctorReport()) {
+      <div class="ops-skeleton-grid" role="status" aria-busy="true" aria-label="System-Doctor wird ausgeführt">
+        <div class="ops-skeleton-card">
+          <z-skeleton width="38%" />
+          <z-skeleton width="92%" />
+          <z-skeleton width="76%" />
+        </div>
+        <div class="ops-skeleton-card">
+          <z-skeleton width="42%" />
+          <z-skeleton width="88%" />
+          <z-skeleton width="68%" />
+        </div>
+        <div class="ops-skeleton-card">
+          <z-skeleton width="34%" />
+          <z-skeleton width="84%" />
+          <z-skeleton width="72%" />
+        </div>
+        <div class="ops-skeleton-card">
+          <z-skeleton width="46%" />
+          <z-skeleton width="90%" />
+          <z-skeleton width="64%" />
+        </div>
+      </div>
+    } @else if (doctorError(); as docErr) {
+      <z-alert status="danger" role="alert" title="System-Doctor konnte nicht geladen werden">
+        {{ docErr }}
+      </z-alert>
+    } @else if (doctorReport(); as rep) {
+      <div class="z-cluster">
+        <z-badge [status]="rep.ok ? 'success' : 'danger'" [dot]="true">
+          {{ rep.ok ? 'System betriebsbereit' : 'Handlungsbedarf erkannt' }}
+        </z-badge>
+        <span class="caption z-muted">
+          {{ rep.checks.length }} Prüfungen abgeschlossen
+          @if (rep.checkedAt) {
+            · Stand {{ formatDoctorTimestamp(rep.checkedAt) }}
+          }
+        </span>
+      </div>
+
+      <div class="ops-doctor-groups">
+        @for (group of doctorGroups(); track group.key) {
+          <section class="ops-doctor-group" [attr.aria-label]="group.label">
+            <div class="ops-doctor-group__head">
+              <span class="title-sm">{{ group.label }}</span>
+              <div class="z-cluster">
+                @if (group.failCount > 0) {
+                  <z-badge status="danger" [dot]="true">{{ group.failCount }} Fehler</z-badge>
+                }
+                @if (group.warnCount > 0) {
+                  <z-badge status="warning" [dot]="true">{{ group.warnCount }} Hinweise</z-badge>
+                }
+                <z-badge status="success">{{ group.passCount }}/{{ group.checks.length }} OK</z-badge>
+              </div>
+            </div>
+
+            <div class="ops-doctor-checks">
+              @for (chk of group.checks; track chk.id) {
+                <article class="ops-doctor-check">
+                  <div class="ops-doctor-check__head">
+                    <div class="z-cluster">
+                      <span class="body-sm ops-doctor-check__name">{{ chk.name }}</span>
+                      @if (chk.version) {
+                        <span class="caption z-mono z-subtle">{{ chk.version }}</span>
+                      }
+                    </div>
+                    <z-badge [status]="doctorStatusBadge(chk.status)" [dot]="true">
+                      {{ doctorStatusLabel(chk.status) }}
+                    </z-badge>
+                  </div>
+
+                  @if (chk.detail) {
+                    <p class="caption z-muted ops-text-reset">{{ chk.detail }}</p>
+                  }
+
+                  @if ((chk.status === 'warn' || chk.status === 'fail') && chk.fixHint) {
+                    <div
+                      class="ops-doctor-hint caption"
+                      [class.ops-doctor-hint--fail]="chk.status === 'fail'"
+                      [class.ops-doctor-hint--warn]="chk.status !== 'fail'"
+                    >
+                      <z-icon
+                        [name]="chk.status === 'fail' ? 'error_outline' : 'lightbulb'"
+                        size="sm"
+                      />
+                      <span>{{ chk.fixHint }}</span>
+                    </div>
+                  }
+                </article>
+              }
+            </div>
+          </section>
+        }
+      </div>
+    } @else {
+      <p class="body-sm z-muted ops-text-reset">
+        Noch kein Diagnosebericht geladen. Klicke oben auf „Erneut prüfen“, um Toolchain, AI-CLIs, Forge, Daemon und Workspaces zu prüfen.
+      </p>
+    }
+
+    <z-disclosure
+      title="CLI-Kurzreferenz &amp; Shell-Autovervollständigung"
+      summary="status · quickstart · doctor --json · completion (bash / zsh / fish)"
+    >
+      <div class="ops-cli-list">
+        @for (item of cliSnippets(); track item.id) {
+          <div class="ops-cli-row">
+            <div class="ops-cli-row__body">
+              <div class="z-cluster">
+                <span class="body-sm ops-doctor-check__name">{{ item.label }}</span>
+                <span class="caption z-muted">{{ item.description }}</span>
+              </div>
+              <code class="mono-sm ops-cli-cmd">{{ item.command }}</code>
+            </div>
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [attr.aria-label]="(copiedCliId() === item.id ? 'Kopiert: ' : 'Kopieren: ') + item.label"
+              (click)="copySnippet.emit(item)"
+            >
+              <z-icon
+                [name]="copiedCliId() === item.id ? 'check_circle' : 'content_copy'"
+                size="sm"
+              />
+              {{ copiedCliId() === item.id ? 'Kopiert' : 'Kopieren' }}
+            </button>
+          </div>
+        }
+      </div>
+    </z-disclosure>
+  </div>
+</z-panel>

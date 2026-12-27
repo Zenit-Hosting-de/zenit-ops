@@ -13,10 +13,12 @@
       <div class="br-audit-bar">
         <z-field
           label="Ziel-URL für Audit (leer = aktuell geöffnete Browser-Seite)"
+          for="br-audit-url"
           hint="Prüft Barrierefreiheit (Alt-Texte, Labels, Landmarks, Überschriften), Ladezeiten (TTFB, DOMContentLoaded, Load) und DOM-Hygiene direkt über Headless-Chromium."
         >
           <input
             zInput
+            id="br-audit-url"
             type="url"
             placeholder="http://127.0.0.1:4200 (oder leer für aktive Seite)"
             [ngModel]="auditUrl()"
@@ -56,6 +58,7 @@
             type="button"
             class="br-chip caption z-mono"
             [class.br-chip--active]="auditUrl().trim() === qUrl"
+            [attr.aria-pressed]="auditUrl().trim() === qUrl"
             (click)="quickUrlSelect.emit(qUrl)"
           >
             {{ qUrl }}
@@ -64,7 +67,7 @@
       </div>
 
       @if (auditError(); as aErr) {
-        <z-alert status="danger" title="Audit konnte nicht abgeschlossen werden" icon="error">
+        <z-alert status="danger" role="alert" title="Audit konnte nicht abgeschlossen werden" icon="error">
           {{ aErr }}
           <button
             zBtn="secondary"
@@ -99,6 +102,7 @@
           <div class="z-cluster">
             <div
               class="br-audit-grade heading-1"
+              role="img"
               [class.br-audit-grade--success]="auditGradeTone(rep.grade) === 'success'"
               [class.br-audit-grade--info]="auditGradeTone(rep.grade) === 'info'"
               [class.br-audit-grade--warning]="auditGradeTone(rep.grade) === 'warning'"
@@ -179,9 +183,10 @@
           </p>
 
           <div class="br-audit-fix-row">
-            <z-field label="Optionaler Fokus-Hinweis für die KI">
+            <z-field label="Optionaler Fokus-Hinweis für die KI" for="br-audit-fix-focus">
               <input
                 zInput
+                id="br-audit-fix-focus"
                 type="text"
                 placeholder="z. B. Erst alle kritischen A11y-Labels und fehlenden Alt-Attribute beheben"
                 [ngModel]="auditFixFocus()"
@@ -307,6 +312,7 @@
             type="button"
             class="br-chip caption"
             [class.br-chip--active]="auditSeverityFilter() === 'all'"
+            [attr.aria-pressed]="auditSeverityFilter() === 'all'"
             (click)="auditSeverityFilterChange.emit('all')"
           >
             Alle ({{ rep.findings.length }})
@@ -315,6 +321,7 @@
             type="button"
             class="br-chip caption"
             [class.br-chip--active]="auditSeverityFilter() === 'critical'"
+            [attr.aria-pressed]="auditSeverityFilter() === 'critical'"
             (click)="auditSeverityFilterChange.emit('critical')"
           >
             Kritisch ({{ auditFindingCounts().critical }})
@@ -323,6 +330,7 @@
             type="button"
             class="br-chip caption"
             [class.br-chip--active]="auditSeverityFilter() === 'warning'"
+            [attr.aria-pressed]="auditSeverityFilter() === 'warning'"
             (click)="auditSeverityFilterChange.emit('warning')"
           >
             Warnung ({{ auditFindingCounts().warning }})
@@ -331,6 +339,7 @@
             type="button"
             class="br-chip caption"
             [class.br-chip--active]="auditSeverityFilter() === 'info'"
+            [attr.aria-pressed]="auditSeverityFilter() === 'info'"
             (click)="auditSeverityFilterChange.emit('info')"
           >
             Info ({{ auditFindingCounts().info }})

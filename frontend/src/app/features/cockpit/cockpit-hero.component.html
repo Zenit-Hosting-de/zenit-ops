@@ -187,7 +187,7 @@
 @if (auditError() || showReadinessBanner() || pressure()?.recommendHandoff || lastHandoff()) {
   <div class="cp-alerts-stack">
     @if (auditError(); as err) {
-      <z-alert status="danger" title="Status konnte nicht vollständig geladen werden" icon="error">
+      <z-alert status="danger" title="Status konnte nicht vollständig geladen werden" icon="error" role="alert">
         {{ err }}
         <button zBtn="secondary" size="sm" type="button" zAlertAction (click)="refresh.emit()">
           Erneut laden
@@ -200,6 +200,7 @@
         [status]="readinessAlertStatus(a.averageScore)"
         [title]="formatReadinessAlertTitle(a)"
         icon="auto_fix_high"
+        aria-live="polite"
       >
         Erstellt automatisch Code Knowledge Graph, .agentignore, .agent/HANDOFF.md und Contracts über alle Layer — .env und .git/ bleiben geschützt.
         <button
@@ -220,6 +221,8 @@
         [status]="pressureAlertStatus(p.level)"
         [title]="'Kontext-Fenster bei ' + formatPercent(p.percentUsed) + '\u00a0% — frisches Handoff empfohlen'"
         icon="warning"
+        [attr.role]="p.level === 'critical' ? 'alert' : null"
+        [attr.aria-live]="p.level === 'critical' ? null : 'polite'"
       >
         {{ p.message }} Komprimiere den aktuellen Stand jetzt als Handoff für eine frische, schnelle Session.
         <button
@@ -240,6 +243,7 @@
         status="success"
         [title]="'Handoff gespeichert: ' + (h.title || 'Aktueller Projektstand')"
         icon="check_circle"
+        aria-live="polite"
       >
         Kompaktes .agent/HANDOFF.md erstellt (~{{ formatNumber(h.tokenEstimate) }} Tokens, ca. {{ formatNumber(h.savedTokensEstimate) }} Tokens eingespart).
         <a zBtn="secondary" size="sm" routerLink="/graph" zAlertAction>

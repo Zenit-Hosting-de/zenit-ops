@@ -1,0 +1,250 @@
+<z-panel title="Neue Session / Master-Orchestrator">
+  <form class="z-stack" (ngSubmit)="submitChat.emit()">
+    <div class="z-cluster">
+      <span class="caption z-muted">Schnell-Vorlagen:</span>
+      @for (preset of quickPromptPresets; track preset.id) {
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          (click)="quickPromptApply.emit({ mode: preset.mode, prompt: preset.prompt })"
+        >
+          {{ preset.label }}
+        </button>
+      }
+    </div>
+
+    <div class="ops-form-row">
+      @if ((workspace().layers?.length ?? 0) > 0) {
+        <z-field label="Ziel-Repo / Agent" for="mc-layer">
+          <z-select>
+            <select
+              id="mc-layer"
+              name="targetLayer"
+              [ngModel]="targetLayerId()"
+              (ngModelChange)="targetLayerChange.emit($event)"
+            >
+              <option value="">Gesamt-Projekt ({{ workspace().name }})</option>
+              @for (l of workspace().layers!; track l.id) {
+                <option [value]="l.id">{{ l.name }} ({{ l.role || l.id }} · eigenes Repo)</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      }
+
+      <z-field label="Provider für Auftrag" for="mc-provider">
+        <z-select>
+          <select
+            id="mc-provider"
+            name="chatProvider"
+            [ngModel]="selectedProvider()"
+            (ngModelChange)="providerChange.emit($event)"
+          >
+            <option value="claude-code">Claude Code (claude)</option>
+            <option value="antigravity">Antigravity (agy)</option>
+            <option value="codex">Codex CLI (codex)</option>
+            <option value="gemini-cli">Gemini CLI (gemini)</option>
+            <option value="custom">Custom CLI</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Modus" for="mc-mode">
+        <z-select>
+          <select
+            id="mc-mode"
+            name="chatMode"
+            [ngModel]="chatMode()"
+            (ngModelChange)="chatModeChange.emit($event)"
+          >
+            <option value="chat">Master-Chat</option>
+            <option value="round">Arbeitsrunde</option>
+            <option value="verifier">Verifier-Prüfung</option>
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field label="Modell" for="mc-model">
+        <z-select>
+          <select
+            id="mc-model"
+            name="selectedModel"
+            [ngModel]="selectedModel()"
+            (ngModelChange)="modelChange.emit($event)"
+          >
+            <option value="">Modell: Auto</option>
+            @if (!hasSelectedModelInList()) {
+              <option [value]="selectedModel()">{{ selectedModel() }}</option>
+            }
+            @for (m of availableModels(); track m.id) {
+              <option [value]="m.id">{{ formatModelOption(m) }}</option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+
+      <z-field
+        label="Effort"
+        for="mc-effort"
+        [class.mc-field--dimmed]="effortDisabled()"
+      >
+        <z-select>
+          <select
+            id="mc-effort"
+            name="selectedEffort"
+            [disabled]="effortDisabled()"
+            [ngModel]="effortDisabled() ? '' : selectedEffort()"
+            (ngModelChange)="effortChange.emit($event)"
+          >
+            <option value="">Effort: Auto</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="xhigh">XHigh</option>
+          </select>
+        </z-select>
+      </z-field>
+    </div>
+
+    @if (effectiveProvider() === 'antigravity') {
+      <div class="z-cluster mc-preset-bar">
+        <span class="caption z-muted">Antigravity-Schnellwahl:</span>
+        <button
+          [zBtn]="selectedModel() === 'gemini-4-neon' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="selectedModel() === 'gemini-4-neon'"
+          (click)="antigravityPresetApply.emit({ modelId: 'gemini-4-neon', effort: 'high' })"
+        >
+          Neon (Planner)
+        </button>
+        <button
+          [zBtn]="selectedModel() === 'gemini-4-hydrogen' ? 'primary' : 'secondary'"
+          size="sm"
+          type="button"
+          [attr.aria-pressed]="selectedModel() === 'gemini-4-hydrogen'"
+          (click)="antigravityPresetApply.emit({ modelId: 'gemini-4-hydrogen', effort: 'high' })"
+        >
+          Hydrogen (Fast 4x)
+        </button>
+        @if (selectedModel()) {
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="antigravityPresetApply.emit({ modelId: '', effort: '' })"
+          >
+            Auto
+          </button>
+        }
+      </div>
+    }
+
+    @if (workflowTemplates().length > 0) {
+      <div class="mc-template-bar">
+        <span class="caption z-muted mc-template-bar__label">Vorlagen:</span>
+        <div class="mc-template-chips">
+          @for (t of workflowTemplates(); track t.id) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [title]="t.description"
+              (click)="workflowTemplateApply.emit(t)"
+            >
+              {{ t.title }}
+            </button>
+          }
+        </div>
+      </div>
+    }
+
+    <z-field
+      label="Auftrag an den Agenten"
+      for="mc-prompt"
+      hint="Strg+Enter zum Senden · Subagents antworten niemals direkt an den Nutzer — alle Rückfragen konsolidiert der Master."
+    >
+      <textarea
+        zInput
+        id="mc-prompt"
+        name="chatPrompt"
+        rows="3"
+        [ngModel]="chatPrompt()"
+        (ngModelChange)="chatPromptChange.emit($event)"
+        (keydown)="onPromptKeydown($event)"
+        placeholder="Beschreibe den nächsten Entwicklungsschritt oder ein Cross-Repo-Feature..."
+      ></textarea>
+    </z-field>
+
+    <div class="mc-context-strip">
+      <div class="mc-context-strip__head">
+        <div class="z-cluster" role="group" aria-labelledby="mc-context-group-label">
+          <span id="mc-context-group-label" class="caption z-muted">Kontext prüfen:</span>
+          <z-checkbox
+            [checked]="ctxPolicies()"
+            (checkedChange)="emitContextToggle('policies', $event)"
+          >
+            Policies
+          </z-checkbox>
+          <z-checkbox
+            [checked]="ctxMemory()"
+            (checkedChange)="emitContextToggle('memory', $event)"
+          >
+            Memory
+          </z-checkbox>
+          <z-checkbox
+            [checked]="ctxGraph()"
+            (checkedChange)="emitContextToggle('graph', $event)"
+          >
+            Code-Graph
+          </z-checkbox>
+          <z-checkbox
+            [checked]="ctxSSH()"
+            (checkedChange)="emitContextToggle('ssh', $event)"
+          >
+            SSH
+          </z-checkbox>
+        </div>
+
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingPreview()"
+          (click)="previewContext.emit()"
+        >
+          <z-icon name="visibility" size="sm" />
+          Token-Vorschau
+        </button>
+      </div>
+
+      @if (contextPreview(); as cp) {
+        <div class="z-cluster mc-context-preview" role="status" aria-live="polite">
+          <z-badge [status]="cp.totalTokens >= 12000 ? 'warning' : 'info'">
+            Gesamt ~{{ cp.totalTokens }} Tok
+          </z-badge>
+          <z-badge status="neutral">Policies ~{{ cp.policyTokens }}</z-badge>
+          <z-badge status="neutral">Memory ~{{ cp.memoryTokens }}</z-badge>
+          <z-badge status="neutral">Graph ~{{ cp.graphTokens }}</z-badge>
+          <z-badge status="neutral">SSH ~{{ cp.sshTokens }}</z-badge>
+          <z-badge status="neutral">Prompt ~{{ cp.promptTokens }}</z-badge>
+        </div>
+      }
+    </div>
+
+    <div class="z-cluster">
+      <button zBtn="primary" type="submit" [loading]="sending()">
+        <z-icon name="send" size="sm" />
+        {{ targetLayerId() ? 'Auf Repo-Agent starten' : 'Session starten' }}
+      </button>
+      @if ((workspace().layers?.length ?? 0) > 1) {
+        <button zBtn="secondary" type="button" [loading]="sending()" (click)="startPipeline.emit()">
+          <z-icon name="alt_route" size="sm" />
+          Als Cross-Repo-Pipeline starten
+        </button>
+      }
+      <button zBtn="ghost" type="button" (click)="clearComposer.emit()">Leeren</button>
+    </div>
+  </form>
+</z-panel>

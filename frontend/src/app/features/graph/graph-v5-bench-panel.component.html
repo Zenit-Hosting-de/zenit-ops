@@ -1,0 +1,338 @@
+<div class="z-stack">
+  <!-- Panel 0: Autonomous Agent Brief (Zero-LLM) -->
+  <z-panel title="Autonomous Agent Brief (Zero-LLM Architektur-Briefing)" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      <z-badge status="info">0 LLM-Calls</z-badge>
+      @if (agentBrief(); as br) {
+        <z-badge status="neutral">~{{ formatInt(br.estimatedTokens) }} Tokens</z-badge>
+        <z-badge [status]="benchmarkGradeStatus(br.healthGrade)" [dot]="true">
+          Health {{ br.healthGrade }} ({{ formatInt(br.healthScore) }}/100)
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-row-head">
+        <p class="body-sm gv5-muted-p">
+          Verdichtet den kompletten Code Knowledge Graph deterministisch in ein kompaktes Markdown-Briefing für sofortiges AI-Agent-Onboarding.
+        </p>
+
+        <div class="z-cluster">
+          <z-select size="sm">
+            <select
+              aria-label="Token-Budget für Agent Brief"
+              [ngModel]="briefMaxTokens()"
+              (ngModelChange)="briefMaxTokensChange.emit($event)"
+            >
+              @for (tok of briefTokenOptions; track tok) {
+                <option [ngValue]="tok">{{ tok }} Tokens</option>
+              }
+            </select>
+          </z-select>
+
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="loadingBrief()"
+            (click)="loadBrief.emit(false)"
+          >
+            <z-icon name="refresh" size="sm" />
+            Briefing laden
+          </button>
+
+          @if (agentBrief(); as br) {
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              (click)="copyRequested.emit({ text: br.briefMarkdown, label: 'Agent-Brief Markdown' })"
+            >
+              <z-icon name="content_copy" size="sm" />
+              Kopieren
+            </button>
+          }
+
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [loading]="writingBrief()"
+            (click)="loadBrief.emit(true)"
+          >
+            <z-icon name="save" size="sm" />
+            In .zenit-graph/agent-brief.md schreiben
+          </button>
+        </div>
+      </div>
+
+      @if (briefError(); as bErr) {
+        <z-alert status="danger" title="Agent-Brief konnte nicht erzeugt werden" icon="error">
+          {{ bErr }}
+        </z-alert>
+      }
+
+      @if (agentBrief(); as br) {
+        <z-metrics>
+          <z-metric
+            label="Tokens"
+            [value]="formatInt(br.estimatedTokens)"
+            [sub]="formatInt(br.totalFiles) + ' Dateien · ' + formatInt(br.totalNodes) + ' Knoten'"
+          />
+          <z-metric
+            label="Health-Score"
+            [value]="formatInt(br.healthScore)"
+            unit="/100"
+            [percent]="clampPercent(br.healthScore)"
+            [sub]="'Note ' + (br.healthGrade || '—') + ' · Zyklen: ' + formatInt(br.cycleCount)"
+          />
+          <z-metric
+            label="Modularität Q"
+            [value]="formatDecimal2(br.modularity)"
+            sub="Community-Struktur"
+          />
+          <z-metric
+            label="Contract-Coverage"
+            [value]="formatInt(br.contractCoverage)"
+            unit="%"
+            [percent]="clampPercent(br.contractCoverage)"
+            sub="Frontend ↔ Backend APIs"
+          />
+        </z-metrics>
+
+        @if (br.writtenPath) {
+          <z-alert status="success" title="Agent-Brief erfolgreich gespeichert" icon="check_circle">
+            Gespeichert unter <span class="z-mono">{{ br.writtenPath }}</span>
+          </z-alert>
+        }
+
+        @if ((br.activeWarnings ?? []).length > 0) {
+          <div class="gv5-chip-list">
+            <span class="caption z-muted">Aktive Hinweise:</span>
+            @for (warn of br.activeWarnings ?? []; track warn) {
+              <z-badge status="warning">{{ warn }}</z-badge>
+            }
+          </div>
+        }
+
+        <pre class="ops-code-box mono-sm gv5-brief-pre">{{ br.briefMarkdown }}</pre>
+      } @else if (!loadingBrief()) {
+        <z-empty-state title="Zero-LLM Agent-Brief bereit">
+          Klicke auf „Briefing laden“ oder direkt auf „In .zenit-graph/agent-brief.md schreiben“, um eine kompakte Architektur-Übersicht für KI-Agenten zu generieren.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Panel 1: Autonomous Graph-to-Memory Sync -->
+  <z-panel title="Autonomes Graph-to-Memory Sync" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (memorySyncReport(); as rep) {
+        <z-badge status="success">+{{ formatInt(rep.created) }} erstellt</z-badge>
+        <z-badge status="info">{{ formatInt(rep.updated) }} aktualisiert</z-badge>
+        <z-badge status="neutral">{{ formatInt(rep.unchanged) }} unverändert</z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-row-head">
+        <p class="body-sm gv5-muted-p">
+          Überträgt Architektur-Erkenntnisse (Subsysteme, Hotspots, Zyklen, API-Contracts und Health-Fakten) automatisch in das Langzeitgedächtnis (LTM) des Workspaces.
+        </p>
+
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="syncingMemory()"
+          (click)="runMemorySync.emit()"
+        >
+          <z-icon name="psychology" size="sm" />
+          Graph-Wissen in Langzeitgedächtnis synchronisieren
+        </button>
+      </div>
+
+      @if (memorySyncError(); as err) {
+        <z-alert status="danger" title="Memory-Synchronisation fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (memorySyncReport(); as rep) {
+        <z-metrics>
+          <z-metric
+            label="Neu erstellt"
+            [value]="formatInt(rep.created)"
+            sub="Neue Architektur-LTM-Einträge"
+          />
+          <z-metric
+            label="Aktualisiert"
+            [value]="formatInt(rep.updated)"
+            sub="Bestehende Einträge aufgefrischt"
+          />
+          <z-metric
+            label="Unverändert"
+            [value]="formatInt(rep.unchanged)"
+            sub="Bereits auf aktuellem Stand"
+          />
+          <z-metric
+            label="Synchronisierte Einträge"
+            [value]="formatInt((rep.items ?? []).length)"
+            [sub]="'Stand: ' + formatTimestamp(rep.syncedAt)"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+
+        @if ((rep.items ?? []).length === 0) {
+          <z-empty-state title="Keine LTM-Einträge zurückgegeben">
+            Es wurden keine neuen oder aktualisierten Architektur-Einträge gemeldet.
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Synchronisierte Langzeitgedächtnis-Einträge">
+            <table zTable>
+              <caption class="z-visually-hidden">Synchronisierte Langzeitgedächtnis-Einträge</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Typ</th>
+                  <th scope="col">Titel</th>
+                  <th scope="col">Aktion</th>
+                  <th scope="col">Tags</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of rep.items ?? []; track item.type + '::' + item.title + '-' + $index) {
+                  <tr>
+                    <td>
+                      <z-badge status="info">{{ item.type || 'fact' }}</z-badge>
+                    </td>
+                    <td>
+                      <span class="body-sm">{{ item.title }}</span>
+                    </td>
+                    <td>
+                      <z-badge [status]="memoryActionStatus(item.action)">
+                        {{ memoryActionLabel(item.action) }}
+                      </z-badge>
+                    </td>
+                    <td>
+                      <div class="gv5-chip-list">
+                        @for (tag of item.tags ?? []; track tag + $index) {
+                          <span class="gv5-token-pill caption">{{ tag }}</span>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      } @else if (!syncingMemory()) {
+        <z-empty-state title="Noch keine Graph-to-Memory Synchronisation gestartet">
+          Starte die Synchronisation, um das aktuelle Code-Graph-Wissen persistent im Workspace-Langzeitgedächtnis abzulegen.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+
+  <!-- Panel 2: Live Graph-Engine Performance Benchmark -->
+  <z-panel title="Live Graph-Engine Performance Benchmark" headingLevel="2">
+    <div class="z-cluster" zPanelActions>
+      @if (benchmarkReport(); as rep) {
+        <z-badge [status]="benchmarkGradeStatus(rep.grade)" [dot]="true">
+          Performance-Note {{ rep.grade || '—' }}
+        </z-badge>
+        <z-badge status="neutral">{{ formatTimestamp(rep.measuredAt) }}</z-badge>
+      }
+    </div>
+
+    <div class="z-stack">
+      <div class="gv5-row-head">
+        <p class="body-sm gv5-muted-p">
+          Misst Cold- vs. Warm-Cache-Build, Cache-Speedup, Mikrosekunden-Latenzen aller Engine-Operatoren (Index, BM25, GQL, Impact-BFS, Context-Pack) sowie den Speicherverbrauch live auf diesem Workspace.
+        </p>
+
+        <button
+          zBtn="primary"
+          size="sm"
+          type="button"
+          [loading]="runningBenchmark()"
+          (click)="runBenchmark.emit()"
+        >
+          <z-icon name="speed" size="sm" />
+          Live-Benchmark starten
+        </button>
+      </div>
+
+      @if (benchmarkError(); as err) {
+        <z-alert status="danger" title="Benchmark fehlgeschlagen" icon="error">
+          {{ err }}
+        </z-alert>
+      }
+
+      @if (benchmarkReport(); as rep) {
+        <z-metrics>
+          <z-metric
+            label="Performance-Note"
+            [value]="rep.grade || '—'"
+            [sub]="formatInt(rep.totalFiles) + ' Dateien · ' + formatInt(rep.totalNodes) + ' Knoten · ' + formatInt(rep.totalEdges) + ' Kanten'"
+          />
+          <z-metric
+            label="Cold Build"
+            [value]="formatDecimal1(rep.coldBuildMs)"
+            unit="ms"
+            sub="Vollständiger Kaltstart-Aufbau"
+          />
+          <z-metric
+            label="Warm Cache Build"
+            [value]="formatDecimal1(rep.warmBuildMs)"
+            unit="ms"
+            [sub]="'Speedup: ' + formatDecimal1(rep.speedupFactor) + 'x'"
+          />
+          <z-metric
+            label="Cache-Trefferquote"
+            [value]="formatDecimal1(normalizeCacheHitRate(rep.cacheHitRate))"
+            unit="%"
+            [percent]="clampPercent(normalizeCacheHitRate(rep.cacheHitRate))"
+            sub="Inkrementeller AST-Cache"
+          />
+          <z-metric
+            label="Memory Alloc"
+            [value]="formatInt(rep.memoryAllocKB)"
+            unit="KB"
+            [sub]="'Similarity-Scan: ' + formatDecimal1(rep.similarityMs) + ' ms'"
+          />
+        </z-metrics>
+
+        <!-- Sub-millisecond µs Latency Cards -->
+        <div class="z-stack">
+          <h3 class="title-sm gv5-heading">Sub-Millisekunden Operator-Latenzen (µs)</h3>
+          <div class="gv5-latency-grid">
+            @for (card of latencyCards(); track card.key) {
+              <div class="gv5-latency-card">
+                <div class="gv5-row-head">
+                  <span class="caption z-muted">{{ card.label }}</span>
+                  <z-badge [status]="latencyUsStatus(card.valueUs)">
+                    {{ latencyUsLabel(card.valueUs) }}
+                  </z-badge>
+                </div>
+                <span class="gv5-latency-value">{{ formatInt(card.valueUs) }} µs</span>
+                <span class="caption z-muted">{{ formatUsAsMs(card.valueUs) }} · {{ card.desc }}</span>
+              </div>
+            }
+          </div>
+        </div>
+
+        @if (rep.summary) {
+          <p class="body-sm gv5-muted-p">{{ rep.summary }}</p>
+        }
+      } @else if (!runningBenchmark()) {
+        <z-empty-state title="Live-Benchmark bereit">
+          Führe den Live-Benchmark aus, um Cold/Warm-Build-Zeiten, Cache-Speedup, Sub-Millisekunden-Latenzen und die Performance-Note (S/A/B/C) zu ermitteln.
+        </z-empty-state>
+      }
+    </div>
+  </z-panel>
+</div>

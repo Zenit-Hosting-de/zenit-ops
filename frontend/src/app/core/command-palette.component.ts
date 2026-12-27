@@ -1,3 +1,4 @@
+import { A11yModule } from '@angular/cdk/a11y';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -11,507 +12,48 @@ import {
   viewChild,
 } from '@angular/core';
 import { Router } from '@angular/router';
-import { ZBadge, ZBadgeStatus, ZIcon, ZTheme, ZToast } from 'zenit-ui';
+import { ZBadge, ZIcon, ZTheme, ZToast } from 'zenit-ui';
 import { ApiService } from './api.service';
-import { FavoritesService, normalizeFavoriteRoute } from './favorites.service';
+import {
+  LIVE_SEARCH_DEBOUNCE_MS,
+  MRU_STORAGE_KEY,
+  SPECIALIST_AUDIT_ACTIONS,
+  canFavoriteCommand,
+  favoriteKindForCommand,
+  filterAndRankCommands,
+  findFavoriteForCommand,
+  getActiveOptionId,
+  getFavoriteSectionEndIndex,
+  nextThemeScheme,
+  parseMruIds,
+  schemeIcon,
+  schemeLabel,
+  searchHitIcon,
+  searchKindBadgeStatus,
+  searchKindLabel,
+  updateMruIds,
+  type PaletteCategory,
+  type PaletteCommand,
+} from './command-palette.util';
+import { FavoritesService } from './favorites.service';
 import { GlobalSearchHit, UserFavorite } from './models';
 import { NotificationsService } from './notifications.service';
 import { SelfDevApiService } from './selfdev-api.service';
 import { WorkstationStateService } from './stream.service';
 import { extractError } from './utils/error.util';
 
-export type PaletteCategory =
-  | 'Favoriten'
-  | 'Freigabe'
-  | 'Zuletzt'
-  | 'Suche'
-  | 'Navigation'
-  | 'Workspace'
-  | 'Audit'
-  | 'Provider'
-  | 'Aktion';
-
-export interface PaletteCommand {
-  id: string;
-  label: string;
-  subtitle: string;
-  category: PaletteCategory;
-  icon: string;
-  route?: string;
-  keywords: string[];
-  badge?: string;
-  badgeStatus?: ZBadgeStatus;
-  shortcut?: string;
-  trackMru?: boolean;
-  run: () => void | Promise<void>;
-}
-
-interface SpecialistAuditAction {
-  id: 'security-auditor' | 'code-quality' | 'performance-analyst' | 'ui-ux-reviewer' | 'api-architect';
-  label: string;
-  subtitle: string;
-  icon: string;
-  badge: string;
-  badgeStatus: ZBadgeStatus;
-  keywords: string[];
-  prompt: string;
-}
-
-const MRU_STORAGE_KEY = 'zenit.palette.mru.v1';
-const MAX_MRU_ITEMS = 6;
-const LIVE_SEARCH_DEBOUNCE_MS = 180;
-const THEME_CYCLE = ['dark', 'light', 'contrast', 'system'] as const;
-
-const SPECIALIST_AUDIT_ACTIONS: readonly SpecialistAuditAction[] = [
-  {
-    id: 'security-auditor',
-    label: 'Audit: Security-Auditor',
-    subtitle: 'OWASP Top 10, Secrets, Auth/Session, SSRF & Injection prüfen',
-    icon: 'shield',
-    badge: 'AppSec',
-    badgeStatus: 'danger',
-    keywords: ['audit', 'security', 'sicherheit', 'owasp', 'secrets', 'subagent', 'spezialist'],
-    prompt:
-      'Führe eine vollständige Sicherheitsanalyse (OWASP Top 10, Secrets, Auth/Session, CORS/CSRF/SSRF, Path-Traversal & Injection) für diesen Workspace durch. Liefere priorisierte Findings (CRITICAL/HIGH/MEDIUM/LOW) mit Datei:Zeile und Fix-Vorschlag.',
-  },
-  {
-    id: 'code-quality',
-    label: 'Audit: Code-Qualität',
-    subtitle: 'Komplexität, Duplikate, Architektur-Zyklen & Fehlerbehandlung prüfen',
-    icon: 'verified',
-    badge: 'Quality',
-    badgeStatus: 'info',
-    keywords: ['audit', 'code', 'quality', 'qualität', 'refactor', 'duplikate', 'subagent'],
-    prompt:
-      'Analysiere Code-Qualität, zyklomatische Komplexität, Duplikate/Clones, Architektur-Zyklen, Dead Code und Fehlerbehandlung in diesem Workspace. Liefere konkrete Refactoring-Prioritäten mit Datei:Zeile.',
-  },
-  {
-    id: 'performance-analyst',
-    label: 'Audit: Performance-Analyst',
-    subtitle: 'Hotspots, Latenz, Memory & Bundle-Größe identifizieren',
-    icon: 'speed',
-    badge: 'Perf',
-    badgeStatus: 'warning',
-    keywords: ['audit', 'performance', 'latenz', 'memory', 'bundle', 'speed', 'subagent'],
-    prompt:
-      'Identifiziere Performance-Engpässe, N+1-Abfragen, unnötige Re-Renders, Speicher-Hotspots und Build-/Bundle-Bremsen. Liefere messbare Optimierungsvorschläge mit Datei:Zeile.',
-  },
-  {
-    id: 'ui-ux-reviewer',
-    label: 'Audit: UI/UX-Review',
-    subtitle: 'Barrierefreiheit (A11y), Kontrast, Layout & Token-Konsistenz prüfen',
-    icon: 'palette',
-    badge: 'UI/UX',
-    badgeStatus: 'success',
-    keywords: ['audit', 'ui', 'ux', 'a11y', 'barrierefreiheit', 'design', 'subagent'],
-    prompt:
-      'Prüfe die Benutzeroberfläche auf Barrierefreiheit (A11y), Responsive-Verhalten, klare visuelle Hierarchie, Design-Token-Konsistenz und Bedienbarkeit. Nenne konkrete UI-Verbesserungen mit Datei:Zeile.',
-  },
-  {
-    id: 'api-architect',
-    label: 'Audit: API-Architekt',
-    subtitle: 'Backend-Routen, Contract-Drift, Fehlercodes & Schema-Hygiene prüfen',
-    icon: 'api',
-    badge: 'API',
-    badgeStatus: 'info',
-    keywords: ['audit', 'api', 'contracts', 'drift', 'endpoints', 'schema', 'subagent'],
-    prompt:
-      'Prüfe alle Backend-Routen, Frontend-API-Aufrufe, Contract-Drift, Fehlercodes, Validierung und Rückwärtskompatibilität. Liefere konkrete Schnittstellen-Findings mit Datei:Zeile.',
-  },
-];
+export type { PaletteCategory, PaletteCommand };
 
 @Component({
   selector: 'app-command-palette',
   standalone: true,
-  imports: [ZBadge, ZIcon],
+  imports: [A11yModule, ZBadge, ZIcon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: {
     '(document:keydown)': 'onGlobalKeydown($event)',
   },
-  template: `
-    @if (isOpen()) {
-      <div
-        class="cp-backdrop"
-        role="presentation"
-        (click)="onBackdropClick($event)"
-      >
-        <div
-          class="cp-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Befehlspalette"
-          (click)="$event.stopPropagation()"
-        >
-          <div class="cp-search">
-            <z-icon name="search" size="md" class="cp-search__icon" />
-            <input
-              #searchInput
-              type="text"
-              class="cp-search__input body-sm"
-              role="combobox"
-              aria-label="Befehle, Workspaces und Aktionen suchen"
-              aria-expanded="true"
-              aria-autocomplete="list"
-              aria-controls="cp-command-list"
-              [attr.aria-activedescendant]="activeOptionId()"
-              [placeholder]="searchPlaceholder"
-              [value]="query()"
-              (input)="onQueryInput($event)"
-            />
-            <span class="cp-kbd mono-sm">{{ shortcutHint }}</span>
-            <span class="cp-kbd mono-sm">ESC</span>
-          </div>
-
-          <div
-            #listContainer
-            id="cp-command-list"
-            class="cp-list"
-            role="listbox"
-            aria-label="Verfügbare Befehle und Suchtreffer"
-          >
-            @if (filteredCommands().length === 0) {
-              <div class="cp-empty">
-                <z-icon name="search_off" size="md" />
-                <p class="body-sm">Keine passenden Befehle oder Treffer für „{{ query() }}“ gefunden.</p>
-              </div>
-            } @else {
-              @for (cmd of filteredCommands(); track cmd.id; let idx = $index) {
-                @if (!query().trim() && cmd.category === 'Favoriten' && idx === 0) {
-                  <div class="cp-section-label caption">★ Favoriten</div>
-                }
-                <div
-                  class="cp-item"
-                  [id]="'cp-opt-' + idx"
-                  role="option"
-                  tabindex="-1"
-                  [attr.aria-selected]="idx === activeIndex()"
-                  [class.cp-item--active]="idx === activeIndex()"
-                  (mouseenter)="setActiveIndex(idx)"
-                  (click)="executeCommand(cmd)"
-                >
-                  <span class="cp-item__lead">
-                    <span class="cp-item__icon">
-                      <z-icon [name]="cmd.icon" size="sm" />
-                    </span>
-                    <span class="cp-item__text">
-                      <span class="cp-item__label body-sm">{{ cmd.label }}</span>
-                      <span class="cp-item__subtitle caption">{{ cmd.subtitle }}</span>
-                    </span>
-                  </span>
-
-                  <span class="cp-item__meta">
-                    @if (cmd.badge) {
-                      <z-badge [status]="cmd.badgeStatus ?? 'neutral'">{{ cmd.badge }}</z-badge>
-                    }
-                    @if (cmd.shortcut) {
-                      <kbd class="cp-kbd mono-sm">{{ cmd.shortcut }}</kbd>
-                    }
-                    <span class="cp-category mono-sm">{{ cmd.category }}</span>
-                    @if (canFavorite(cmd)) {
-                      <button
-                        type="button"
-                        class="cp-star-btn"
-                        [class.cp-star-btn--active]="isFavorite(cmd)"
-                        [disabled]="togglingFavoriteId() === cmd.id"
-                        [attr.aria-label]="
-                          isFavorite(cmd)
-                            ? 'Aus Favoriten entfernen: ' + cmd.label
-                            : 'Als Favorit merken: ' + cmd.label
-                        "
-                        [title]="isFavorite(cmd) ? 'Aus Favoriten entfernen' : 'Als Favorit merken'"
-                        (click)="toggleFavorite($event, cmd)"
-                      >
-                        {{ isFavorite(cmd) ? '★' : '☆' }}
-                      </button>
-                    }
-                  </span>
-                </div>
-                @if (
-                  !query().trim() &&
-                  cmd.category === 'Favoriten' &&
-                  idx === favoriteSectionEndIndex()
-                ) {
-                  <div class="cp-section-divider" aria-hidden="true"></div>
-                }
-              }
-            }
-          </div>
-
-          <footer class="cp-footer caption">
-            <span class="cp-footer__hint">
-              <span class="cp-kbd mono-sm">↑↓</span> Navigieren
-              <span class="cp-kbd mono-sm">↵</span> Ausführen
-              <span class="cp-kbd mono-sm">Esc</span> Schließen
-            </span>
-            <span class="mono-sm">
-              @if (searchLoading()) {
-                Live-Suche… ·
-              } @else if (searchHits().length > 0) {
-                {{ searchHits().length }} Live ·
-              }
-              {{ filteredCommands().length }} Treffer
-            </span>
-          </footer>
-        </div>
-      </div>
-    }
-  `,
-  styles: [
-    `
-      .cp-backdrop {
-        position: fixed;
-        inset: 0;
-        z-index: var(--z-overlay);
-        display: flex;
-        align-items: flex-start;
-        justify-content: center;
-        padding: var(--space-8) var(--space-4) var(--space-4);
-        background: var(--scrim);
-      }
-
-      .cp-dialog {
-        width: 100%;
-        max-width: calc(var(--space-9) * 7.2);
-        display: grid;
-        grid-template-rows: auto minmax(0, 1fr) auto;
-        max-height: 74vh;
-        background: var(--surface);
-        border: 1px solid var(--border-control);
-        border-radius: var(--radius-md);
-        box-shadow: var(--shadow-overlay);
-        color: var(--text);
-        overflow: hidden;
-      }
-
-      .cp-search {
-        display: flex;
-        align-items: center;
-        gap: var(--space-2);
-        padding: var(--space-3) var(--space-4);
-        background: var(--surface-raised);
-        border-bottom: 2px solid var(--border);
-        transition: border-color 120ms ease;
-      }
-
-      .cp-search:focus-within {
-        border-bottom-color: var(--focus);
-      }
-
-      .cp-search__icon {
-        color: var(--text-muted);
-        flex-shrink: 0;
-      }
-
-      .cp-search__input {
-        flex: 1 1 auto;
-        min-width: 0;
-        height: var(--control-sm);
-        border: 0;
-        background: transparent;
-        color: var(--text);
-        font-family: var(--font-body);
-      }
-
-      .cp-search__input:focus {
-        outline: none;
-      }
-
-      .cp-search__input::placeholder {
-        color: var(--text-subtle);
-      }
-
-      .cp-list {
-        overflow-y: auto;
-        padding: var(--space-2);
-        display: grid;
-        gap: var(--space-1);
-        align-content: start;
-      }
-
-      .cp-empty {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        gap: var(--space-2);
-        padding: var(--space-6) var(--space-4);
-        color: var(--text-muted);
-        text-align: center;
-      }
-
-      .cp-empty p {
-        margin: 0;
-      }
-
-      .cp-item {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-3);
-        width: 100%;
-        padding: var(--space-2) var(--space-3);
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        background: transparent;
-        color: var(--text);
-        text-align: left;
-        cursor: pointer;
-        transition: background-color 100ms ease, border-color 100ms ease;
-      }
-
-      .cp-item:hover {
-        background: var(--surface-hover);
-      }
-
-      .cp-item--active {
-        background: var(--accent-subtle);
-        border-color: var(--accent);
-      }
-
-      .cp-item:focus-visible {
-        outline: 2px solid var(--focus);
-        outline-offset: -2px;
-      }
-
-      .cp-item__lead {
-        display: flex;
-        align-items: center;
-        gap: var(--space-3);
-        min-width: 0;
-      }
-
-      .cp-item__icon {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--control-sm);
-        height: var(--control-sm);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        border: 1px solid var(--border);
-        color: var(--text-muted);
-        flex-shrink: 0;
-      }
-
-      .cp-item--active .cp-item__icon {
-        border-color: var(--accent);
-        color: var(--accent-text);
-      }
-
-      .cp-item__text {
-        display: grid;
-        min-width: 0;
-      }
-
-      .cp-item__label {
-        font-weight: 500;
-        color: var(--text);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .cp-item__subtitle {
-        color: var(--text-muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .cp-item__meta {
-        display: flex;
-        align-items: center;
-        gap: var(--space-2);
-        flex-shrink: 0;
-      }
-
-      .cp-category {
-        color: var(--text-subtle);
-      }
-
-      .cp-section-label {
-        padding: var(--space-1) var(--space-3) 0;
-        color: var(--text-subtle);
-        font-weight: 600;
-        letter-spacing: 0.02em;
-      }
-
-      .cp-section-divider {
-        height: 1px;
-        margin: var(--space-1) var(--space-2);
-        background: var(--border);
-      }
-
-      .cp-star-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 24px;
-        height: 24px;
-        padding: 0;
-        border: 1px solid transparent;
-        border-radius: var(--radius-sm);
-        background: transparent;
-        color: var(--text-subtle);
-        font-size: 14px;
-        line-height: 1;
-        cursor: pointer;
-        transition: color 100ms ease, background-color 100ms ease, border-color 100ms ease;
-      }
-
-      .cp-star-btn:hover:not(:disabled) {
-        background: var(--surface-raised);
-        border-color: var(--border);
-        color: var(--warning);
-      }
-
-      .cp-star-btn--active {
-        color: var(--warning);
-      }
-
-      .cp-star-btn:disabled {
-        opacity: 0.5;
-        cursor: wait;
-      }
-
-      .cp-star-btn:focus-visible {
-        outline: 2px solid var(--focus);
-        outline-offset: 1px;
-      }
-
-      .cp-footer {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--space-2);
-        padding: var(--space-2) var(--space-4);
-        background: var(--bg);
-        border-top: 1px solid var(--border);
-        color: var(--text-subtle);
-      }
-
-      .cp-footer__hint {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: var(--space-2);
-      }
-
-      .cp-kbd {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        padding: 0 var(--space-1);
-        min-height: var(--space-4);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-sm);
-        background: var(--surface-raised);
-        color: var(--text-muted);
-        font-family: var(--font-mono);
-      }
-    `,
-  ],
+  templateUrl: './command-palette.component.html',
+  styleUrl: './command-palette.component.css',
 })
 export class CommandPaletteComponent {
   private readonly router = inject(Router);
@@ -550,6 +92,7 @@ export class CommandPaletteComponent {
 
   private searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private searchSeq = 0;
+  private openerElement: HTMLElement | null = null;
 
   readonly allCommands = computed<PaletteCommand[]>(() => {
     const selectedWs = this.state.selectedWorkspace();
@@ -627,17 +170,16 @@ export class CommandPaletteComponent {
       {
         id: 'action-cycle-theme',
         label: 'Design-Modus wechseln (Hell/Dunkel/Kontrast)',
-        subtitle: `Aktuell: ${this.schemeLabel(currentScheme)} — wechselt zwischen Dunkel, Hell, Kontrast & System`,
+        subtitle: `Aktuell: ${schemeLabel(currentScheme)} — wechselt zwischen Dunkel, Hell, Kontrast & System`,
         category: 'Aktion',
-        icon: this.schemeIcon(currentScheme),
+        icon: schemeIcon(currentScheme),
         keywords: ['theme', 'design', 'dark', 'light', 'hell', 'dunkel', 'kontrast', 'modus', 'farbe'],
-        badge: this.schemeLabel(currentScheme),
+        badge: schemeLabel(currentScheme),
         badgeStatus: 'neutral',
         run: () => {
-          const idx = THEME_CYCLE.indexOf(currentScheme as (typeof THEME_CYCLE)[number]);
-          const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+          const next = nextThemeScheme(currentScheme);
           this.theme.setScheme(next);
-          this.toast.show(`Design-Modus: ${this.schemeLabel(next)}`, { status: 'info' });
+          this.toast.show(`Design-Modus: ${schemeLabel(next)}`, { status: 'info' });
         },
       },
       {
@@ -1290,10 +832,10 @@ export class CommandPaletteComponent {
         [hit.workspaceName, hit.route].filter(Boolean).join(' · ') ||
         hit.kind,
       category: 'Suche',
-      icon: this.searchHitIcon(hit),
+      icon: searchHitIcon(hit),
       keywords: [hit.title, hit.subtitle ?? '', hit.kind, hit.workspaceName ?? ''],
-      badge: hit.badge || this.searchKindLabel(hit.kind),
-      badgeStatus: this.searchKindBadgeStatus(hit.kind),
+      badge: hit.badge || searchKindLabel(hit.kind),
+      badgeStatus: searchKindBadgeStatus(hit.kind),
       trackMru: false,
       run: () => {
         if (hit.workspaceId && hit.workspaceId !== this.state.selectedWorkspaceIdResolved()) {
@@ -1316,7 +858,7 @@ export class CommandPaletteComponent {
             route,
             workspaceId: hit.workspaceId,
             refId: hit.id,
-            icon: this.searchHitIcon(hit),
+            icon: searchHitIcon(hit),
           })
           .catch(() => {
             // best-effort recent tracking
@@ -1325,112 +867,24 @@ export class CommandPaletteComponent {
     })),
   );
 
-  readonly filteredCommands = computed<PaletteCommand[]>(() => {
-    const q = this.query().trim().toLowerCase();
-    const commands = this.allCommands();
+  readonly filteredCommands = computed<PaletteCommand[]>(() =>
+    filterAndRankCommands(this.allCommands(), this.query(), {
+      recentIds: this.recentIds(),
+      favorites: this.favorites(),
+      liveSearchCommands: this.liveSearchCommands(),
+      onNavigateFavorite: (route) => {
+        void this.router.navigateByUrl(route);
+      },
+    }),
+  );
 
-    if (!q) {
-      const mruOrder = this.recentIds();
-      const byId = new Map(commands.map((c) => [c.id, c]));
-      const byRoute = new Map<string, PaletteCommand>();
-      for (const c of commands) {
-        if (c.route) {
-          const norm = normalizeFavoriteRoute(c.route);
-          if (norm && !byRoute.has(norm)) {
-            byRoute.set(norm, c);
-          }
-        }
-      }
-      const seen = new Set<string>();
+  readonly favoriteSectionEndIndex = computed<number>(() =>
+    getFavoriteSectionEndIndex(this.filteredCommands()),
+  );
 
-      const favoriteItems: PaletteCommand[] = [];
-      for (const fav of this.favorites()) {
-        const refId = (fav.refId || '').trim();
-        const favRoute = normalizeFavoriteRoute(fav.route);
-        const found =
-          (refId ? byId.get(refId) : undefined) ??
-          (fav.kind === 'route' && favRoute ? byRoute.get(favRoute) : undefined);
-        if (found && !seen.has(found.id)) {
-          seen.add(found.id);
-          favoriteItems.push({
-            ...found,
-            category: 'Favoriten',
-          });
-        } else if (!found && fav.route) {
-          const syntheticId = `fav-${fav.id}`;
-          if (!seen.has(syntheticId)) {
-            seen.add(syntheticId);
-            const route = fav.route;
-            favoriteItems.push({
-              id: syntheticId,
-              label: fav.label,
-              subtitle: fav.subtitle || route,
-              category: 'Favoriten',
-              icon: fav.icon || 'star',
-              route,
-              keywords: ['favorit', fav.label, fav.subtitle ?? '', route],
-              trackMru: false,
-              run: () => void this.router.navigateByUrl(route),
-            });
-          }
-        }
-      }
-
-      const urgent = commands.filter((c) => c.category === 'Freigabe' && !seen.has(c.id));
-      for (const item of urgent) {
-        seen.add(item.id);
-      }
-
-      const mruItems: PaletteCommand[] = [];
-      for (const id of mruOrder) {
-        if (seen.has(id)) continue;
-        const found = byId.get(id);
-        if (found) {
-          seen.add(id);
-          mruItems.push({
-            ...found,
-            category: 'Zuletzt',
-          });
-        }
-      }
-      const rest = commands.filter((c) => !seen.has(c.id));
-      return [...favoriteItems, ...urgent, ...mruItems, ...rest];
-    }
-
-    const scored: Array<{ cmd: PaletteCommand; score: number }> = [];
-    for (const cmd of commands) {
-      const score = this.scoreCommand(cmd, q);
-      if (score > 0) {
-        scored.push({ cmd, score });
-      }
-    }
-    scored.sort((a, b) => b.score - a.score);
-    const localMatches = scored.map((entry) => entry.cmd);
-    const liveMatches = this.liveSearchCommands();
-    return [...localMatches, ...liveMatches];
-  });
-
-  readonly favoriteSectionEndIndex = computed<number>(() => {
-    const list = this.filteredCommands();
-    let lastIdx = -1;
-    for (let i = 0; i < list.length; i++) {
-      if (list[i].category === 'Favoriten') {
-        lastIdx = i;
-      } else {
-        break;
-      }
-    }
-    return lastIdx >= 0 && lastIdx < list.length - 1 ? lastIdx : -1;
-  });
-
-  readonly activeOptionId = computed<string | null>(() => {
-    const list = this.filteredCommands();
-    if (list.length === 0) {
-      return null;
-    }
-    const idx = Math.min(Math.max(0, this.activeIndex()), list.length - 1);
-    return `cp-opt-${idx}`;
-  });
+  readonly activeOptionId = computed<string | null>(() =>
+    getActiveOptionId(this.filteredCommands().length, this.activeIndex()),
+  );
 
   constructor() {
     effect(() => {
@@ -1443,10 +897,14 @@ export class CommandPaletteComponent {
 
     this.destroyRef.onDestroy(() => {
       this.clearSearchDebounce();
+      this.openerElement = null;
     });
   }
 
   open(): void {
+    if (!this.isOpen()) {
+      this.captureOpenerFocus();
+    }
     this.opened.emit();
     this.query.set('');
     this.activeIndex.set(0);
@@ -1458,11 +916,15 @@ export class CommandPaletteComponent {
   }
 
   close(): void {
+    const wasOpen = this.isOpen();
     this.clearSearchDebounce();
     this.searchSeq += 1;
     this.searchLoading.set(false);
     this.searchHits.set([]);
     this.isOpen.set(false);
+    if (wasOpen) {
+      this.restoreOpenerFocus();
+    }
   }
 
   toggle(): void {
@@ -1532,7 +994,7 @@ export class CommandPaletteComponent {
   }
 
   canFavorite(cmd: PaletteCommand): boolean {
-    return cmd.category !== 'Freigabe' && cmd.category !== 'Suche';
+    return canFavoriteCommand(cmd);
   }
 
   isFavorite(cmd: PaletteCommand): boolean {
@@ -1555,7 +1017,7 @@ export class CommandPaletteComponent {
           this.toast.error('Favorit konnte nicht entfernt werden.');
         }
       } else {
-        const kind = this.favoriteKindForCommand(cmd);
+        const kind = favoriteKindForCommand(cmd);
         const created = await this.favoritesService.add({
           kind,
           refId: cmd.id,
@@ -1580,21 +1042,7 @@ export class CommandPaletteComponent {
   }
 
   private findFavoriteForCommand(cmd: PaletteCommand): UserFavorite | undefined {
-    const cmdRoute = cmd.route ? normalizeFavoriteRoute(cmd.route) : '';
-    return this.favorites().find(
-      (f) =>
-        f.refId === cmd.id ||
-        `fav-${f.id}` === cmd.id ||
-        (Boolean(cmdRoute) &&
-          f.kind === 'route' &&
-          normalizeFavoriteRoute(f.route) === cmdRoute),
-    );
-  }
-
-  private favoriteKindForCommand(cmd: PaletteCommand): UserFavorite['kind'] {
-    if (cmd.id.startsWith('ws-')) return 'workspace';
-    if (cmd.id.startsWith('audit-')) return 'agent';
-    return 'route';
+    return findFavoriteForCommand(this.favorites(), cmd);
   }
 
   private scheduleLiveSearch(rawQuery: string): void {
@@ -1663,145 +1111,8 @@ export class CommandPaletteComponent {
     this.executeCommand(list[idx]);
   }
 
-  private scoreCommand(cmd: PaletteCommand, query: string): number {
-    const label = cmd.label.toLowerCase();
-    const subtitle = cmd.subtitle.toLowerCase();
-    const category = cmd.category.toLowerCase();
-    const keywords = cmd.keywords.join(' ').toLowerCase();
-
-    if (label === query) return 1000;
-    if (label.startsWith(query)) return 800;
-    if (label.includes(query)) return 600;
-    if (keywords.includes(query)) return 450;
-    if (subtitle.includes(query) || category.includes(query)) return 300;
-
-    const haystack = `${label} ${keywords} ${subtitle} ${category}`;
-    return this.fuzzySubsequenceScore(haystack, query);
-  }
-
-  private fuzzySubsequenceScore(haystack: string, needle: string): number {
-    let hIdx = 0;
-    let consecutive = 0;
-    let score = 0;
-
-    for (let nIdx = 0; nIdx < needle.length; nIdx++) {
-      const ch = needle[nIdx];
-      if (ch === ' ') {
-        continue;
-      }
-      const found = haystack.indexOf(ch, hIdx);
-      if (found === -1) {
-        return 0;
-      }
-      if (found === hIdx) {
-        consecutive += 1;
-        score += 15 + consecutive * 5;
-      } else {
-        consecutive = 0;
-        score += 10;
-      }
-      hIdx = found + 1;
-    }
-    return score;
-  }
-
-  private searchHitIcon(hit: GlobalSearchHit): string {
-    if (hit.icon) return hit.icon;
-    switch (hit.kind) {
-      case 'workspace':
-        return 'folder_open';
-      case 'task':
-        return 'view_kanban';
-      case 'pipeline':
-        return 'alt_route';
-      case 'subagent':
-        return 'smart_toy';
-      case 'symbol':
-      case 'file':
-        return 'code';
-      case 'route':
-        return 'api';
-      case 'template':
-        return 'bookmark';
-      case 'memory':
-        return 'psychology';
-      case 'service':
-        return 'dns';
-      default:
-        return 'search';
-    }
-  }
-
-  private searchKindLabel(kind: string): string {
-    switch (kind) {
-      case 'workspace':
-        return 'Workspace';
-      case 'task':
-        return 'Task';
-      case 'pipeline':
-        return 'Pipeline';
-      case 'subagent':
-        return 'Subagent';
-      case 'symbol':
-        return 'Symbol';
-      case 'file':
-        return 'Datei';
-      case 'route':
-        return 'API-Route';
-      case 'template':
-        return 'Vorlage';
-      case 'memory':
-        return 'Speicher';
-      case 'service':
-        return 'Service';
-      default:
-        return 'Treffer';
-    }
-  }
-
-  private searchKindBadgeStatus(kind: string): ZBadgeStatus {
-    switch (kind) {
-      case 'pipeline':
-      case 'route':
-        return 'info';
-      case 'workspace':
-      case 'subagent':
-        return 'success';
-      case 'task':
-        return 'warning';
-      default:
-        return 'neutral';
-    }
-  }
-
-  private schemeLabel(scheme: string): string {
-    switch (scheme) {
-      case 'light':
-        return 'Hell';
-      case 'contrast':
-        return 'Kontrast';
-      case 'system':
-        return 'System';
-      default:
-        return 'Dunkel';
-    }
-  }
-
-  private schemeIcon(scheme: string): string {
-    switch (scheme) {
-      case 'light':
-        return 'light_mode';
-      case 'contrast':
-        return 'contrast';
-      case 'system':
-        return 'brightness_auto';
-      default:
-        return 'dark_mode';
-    }
-  }
-
   private recordMru(id: string): void {
-    const next = [id, ...this.recentIds().filter((x) => x !== id)].slice(0, MAX_MRU_ITEMS);
+    const next = updateMruIds(this.recentIds(), id);
     this.recentIds.set(next);
     try {
       localStorage.setItem(MRU_STORAGE_KEY, JSON.stringify(next));
@@ -1812,13 +1123,40 @@ export class CommandPaletteComponent {
 
   private readMruIds(): string[] {
     try {
-      const raw = localStorage.getItem(MRU_STORAGE_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw) as unknown;
-      if (!Array.isArray(parsed)) return [];
-      return parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_MRU_ITEMS);
+      return parseMruIds(localStorage.getItem(MRU_STORAGE_KEY));
     } catch {
       return [];
+    }
+  }
+
+  private captureOpenerFocus(): void {
+    if (typeof document === 'undefined') {
+      this.openerElement = null;
+      return;
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      this.openerElement = active;
+    } else {
+      this.openerElement = null;
+    }
+  }
+
+  private restoreOpenerFocus(): void {
+    const opener = this.openerElement;
+    this.openerElement = null;
+    if (
+      opener &&
+      opener.isConnected &&
+      typeof opener.focus === 'function' &&
+      typeof document !== 'undefined' &&
+      document.activeElement !== opener
+    ) {
+      opener.focus();
     }
   }
 }

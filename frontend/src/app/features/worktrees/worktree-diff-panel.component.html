@@ -1,0 +1,72 @@
+<z-panel title="Worktree Diff &amp; Änderungsübersicht" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (diff(); as activeDiff) {
+      <z-badge status="info" [dot]="true">{{ activeDiff.branch || 'Detached' }}</z-badge>
+      @if (activeDiff.baseBranch) {
+        <z-badge status="neutral">vs. {{ activeDiff.baseBranch }}</z-badge>
+      }
+      @if (activeDiff.commitCount) {
+        <z-badge status="info">{{ activeDiff.commitCount }} Commit(s)</z-badge>
+      }
+      <z-badge status="neutral">{{ changedFiles().length }} Dateien</z-badge>
+      @if (activeDiff.truncated) {
+        <z-badge status="warning">Gekürzt</z-badge>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        (click)="onCopyDiff(activeDiff)"
+      >
+        <z-icon name="content_copy" size="sm" />
+        Diff kopieren
+      </button>
+    }
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="closeDiff.emit()"
+    >
+      <z-icon name="close" size="sm" />
+      Schließen
+    </button>
+  </div>
+
+  @if (loading()) {
+    <p class="body-sm z-muted wt-no-margin">Lade Git-Diff für Worktree…</p>
+  } @else if (diff(); as activeDiff) {
+    <div class="z-stack">
+      <span class="mono-sm z-subtle">{{ activeDiff.path }}</span>
+
+      @if (changedFiles().length > 0) {
+        <div class="wt-stack-xs">
+          <span class="title-sm">Geänderte Dateien ({{ changedFiles().length }})</span>
+          <div class="wt-files-list">
+            @for (file of changedFiles(); track file) {
+              <z-badge status="neutral">{{ file }}</z-badge>
+            }
+          </div>
+        </div>
+      } @else {
+        <p class="body-sm z-muted wt-no-margin">
+          Keine uncommitteten oder abweichenden Dateien gefunden.
+        </p>
+      }
+
+      @if (activeDiff.stat) {
+        <div class="wt-stack-xs">
+          <span class="title-sm">Diff-Statistik</span>
+          <pre class="ops-code-box mono-sm">{{ activeDiff.stat }}</pre>
+        </div>
+      }
+
+      @if (activeDiff.diff) {
+        <div class="wt-stack-xs">
+          <span class="title-sm">Vollständiger Diff</span>
+          <pre class="ops-code-box mono-sm">{{ activeDiff.diff }}</pre>
+        </div>
+      }
+    </div>
+  }
+</z-panel>

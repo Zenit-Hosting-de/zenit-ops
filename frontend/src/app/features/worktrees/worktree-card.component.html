@@ -1,0 +1,278 @@
+@let wt = worktree();
+@let mergeCfg = mergeConfig();
+@let dirty = isDirty();
+<article
+  class="wt-card"
+  [class.wt-card--main]="wt.isMain"
+  [class.wt-card--managed]="wt.isManaged && !wt.isMain"
+  [class.wt-card--dirty]="dirty && !wt.isMain"
+>
+  <div class="wt-row-between">
+    <div class="z-cluster">
+      <z-icon name="account_tree" size="sm" />
+      <span class="title-sm z-mono">
+        {{ wt.branch || '(Detached HEAD)' }}
+      </span>
+      @if (wt.headSha) {
+        <z-badge status="neutral">{{ shortSha(wt.headSha) }}</z-badge>
+      }
+    </div>
+
+    <div class="z-cluster">
+      @if (wt.isMain) {
+        <z-badge status="info" [dot]="true">Main</z-badge>
+      }
+      @if (wt.isManaged) {
+        <z-badge status="success" [dot]="true">Managed</z-badge>
+      }
+      @if (wt.isDetached) {
+        <z-badge status="warning">Detached</z-badge>
+      }
+      @if (wt.locked) {
+        <z-badge status="warning">Gesperrt</z-badge>
+      }
+      @if (wt.prunable) {
+        <z-badge status="danger">Prunable</z-badge>
+      }
+
+      @if (wt.dirtyCount > 0) {
+        <z-badge status="warning" [dot]="true">
+          {{ wt.dirtyCount }} geändert
+        </z-badge>
+      }
+      @if (wt.untracked > 0) {
+        <z-badge status="neutral">
+          {{ wt.untracked }} untracked
+        </z-badge>
+      }
+      @if (wt.dirtyCount === 0 && wt.untracked === 0) {
+        <z-badge status="success">Sauber</z-badge>
+      }
+
+      @if (wt.ahead > 0) {
+        <z-badge status="info">↑ {{ wt.ahead }} voraus</z-badge>
+      }
+      @if (wt.behind > 0) {
+        <z-badge status="warning">↓ {{ wt.behind }} zurück</z-badge>
+      }
+    </div>
+  </div>
+
+  <div class="wt-path-row">
+    <span class="mono-sm wt-path-text">{{ wt.path }}</span>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="copyPath.emit()"
+    >
+      <z-icon name="content_copy" size="sm" />
+      Pfad kopieren
+    </button>
+  </div>
+
+  @if (wt.lastCommitMsg || wt.updatedAt) {
+    <div class="wt-row-between">
+      @if (wt.lastCommitMsg) {
+        <p class="body-sm wt-commit-line">
+          <span class="z-subtle">Letzter Commit:</span> {{ wt.lastCommitMsg }}
+        </p>
+      }
+      @if (wt.updatedAt) {
+        <span class="caption z-muted">{{ formatTimestamp(wt.updatedAt) }}</span>
+      }
+    </div>
+  }
+
+  @if (agentOpen()) {
+    <app-worktree-agent-form
+      [worktree]="wt"
+      [form]="agentForm()"
+      [defaultProviderLabel]="defaultProviderLabel()"
+      [availableProviders]="availableProviders()"
+      [availableModels]="availableModels()"
+      [launching]="launchingAgent()"
+      (promptChange)="agentPromptChange.emit($event)"
+      (providerChange)="agentProviderChange.emit($event)"
+      (modelChange)="agentModelChange.emit($event)"
+      (effortChange)="agentEffortChange.emit($event)"
+      (launch)="launchAgent.emit()"
+      (closeForm)="closeAgentForm.emit()"
+    />
+  }
+
+  @if (createdPr(); as pr) {
+    <z-alert
+      status="success"
+      icon="merge_type"
+      role="status"
+      aria-live="polite"
+      [title]="pr.draft ? 'Draft PR / MR erstellt' : 'PR / MR erstellt'"
+    >
+      <div class="wt-row-between">
+        <span class="body-sm">{{ pr.title }}</span>
+        <div class="z-cluster">
+          @if (pr.url) {
+            <a
+              zBtn="secondary"
+              size="sm"
+              [href]="pr.url"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <z-icon name="open_in_new" size="sm" />
+              PR / MR öffnen
+            </a>
+          }
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            (click)="dismissCreatedPr.emit()"
+          >
+            Ausblenden
+          </button>
+        </div>
+      </div>
+    </z-alert>
+  }
+
+  @if (prOpen() && !wt.isMain) {
+    <app-worktree-pr-form
+      [worktree]="wt"
+      [form]="prForm()"
+      [creating]="creatingPr()"
+      [errorMessage]="prError()"
+      (titleChange)="prTitleChange.emit($event)"
+      (bodyChange)="prBodyChange.emit($event)"
+      (draftChange)="prDraftChange.emit($event)"
+      (submitPr)="createPr.emit()"
+      (closeForm)="closePrForm.emit()"
+    />
+  }
+
+  @if (!wt.isMain && !wt.isDetached && wt.branch) {
+    <div class="wt-merge-bar">
+      <div class="wt-merge-controls">
+        <z-select size="sm">
+          <select
+            [attr.aria-label]="'Merge-Strategie für ' + wt.branch"
+            [ngModel]="mergeCfg.strategy"
+            (ngModelChange)="onMergeStrategyChange($event)"
+          >
+            @for (option of mergeStrategyOptions; track option.value) {
+              <option [value]="option.value">{{ option.label }}</option>
+            }
+          </select>
+        </z-select>
+
+        <z-checkbox
+          [checked]="mergeCfg.deleteAfterMerge"
+          (checkedChange)="mergeDeleteAfterChange.emit($event)"
+        >
+          <span class="caption">Worktree danach entfernen</span>
+        </z-checkbox>
+
+        <z-checkbox
+          [checked]="mergeCfg.deleteBranch"
+          (checkedChange)="mergeDeleteBranchChange.emit($event)"
+        >
+          <span class="caption">Branch danach löschen</span>
+        </z-checkbox>
+      </div>
+
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="merging()"
+        (click)="mergeWorktree.emit()"
+      >
+        <z-icon name="merge" size="sm" />
+        In Main mergen
+      </button>
+    </div>
+  }
+
+  <div class="wt-actions-bar">
+    <div class="z-cluster">
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingDiff()"
+        (click)="openDiff.emit()"
+      >
+        <z-icon name="difference" size="sm" />
+        Diff ansehen
+      </button>
+
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        (click)="toggleAgentForm.emit()"
+      >
+        <z-icon name="smart_toy" size="sm" />
+        {{ agentOpen() ? 'Agent-Formular schließen' : 'Agent starten' }}
+      </button>
+
+      @if (!wt.isMain) {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [disabled]="wt.isDetached || !wt.branch"
+          (click)="togglePrForm.emit()"
+        >
+          <z-icon name="merge_type" size="sm" />
+          {{ prOpen() ? 'PR-Formular schließen' : 'PR / MR erstellen' }}
+        </button>
+
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="locking()"
+          [disabled]="lockDisabled()"
+          (click)="toggleLock.emit()"
+        >
+          <z-icon [name]="wt.locked ? 'lock_open' : 'lock'" size="sm" />
+          {{ wt.locked ? 'Entsperren' : 'Sperren' }}
+        </button>
+      }
+    </div>
+
+    <div class="wt-remove-group">
+      @if (!wt.isMain) {
+        <z-checkbox
+          [checked]="forceRemove()"
+          (checkedChange)="forceRemoveChange.emit($event)"
+        >
+          <span class="caption">Force</span>
+        </z-checkbox>
+
+        @if (!wt.isDetached && wt.branch) {
+          <z-checkbox
+            [checked]="removeDeleteBranch()"
+            (checkedChange)="removeDeleteBranchChange.emit($event)"
+          >
+            <span class="caption">Branch löschen</span>
+          </z-checkbox>
+        }
+      }
+
+      <button
+        zBtn="danger"
+        size="sm"
+        type="button"
+        [disabled]="wt.isMain || removing()"
+        [loading]="removing()"
+        (click)="removeWorktree.emit()"
+      >
+        <z-icon name="delete" size="sm" />
+        Entfernen
+      </button>
+    </div>
+  </div>
+</article>

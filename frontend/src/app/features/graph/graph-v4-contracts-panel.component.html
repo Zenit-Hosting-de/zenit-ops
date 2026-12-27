@@ -1,0 +1,419 @@
+<div class="z-stack">
+  @if (contractError(); as err) {
+    <z-alert status="danger" role="alert" title="API-Contract-Drift konnte nicht geladen werden" icon="error">
+      {{ err }}
+    </z-alert>
+  }
+
+  @if (!contractReport() && !loadingContracts()) {
+    <z-panel title="API-Contract-Drift" headingLevel="2">
+      <z-empty-state title="Noch kein Contract-Drift-Bericht geladen">
+        Prüfe die Übereinstimmung zwischen Frontend-API-Aufrufen und Backend-Routen direkt aus dem Code Knowledge Graph.
+      </z-empty-state>
+    </z-panel>
+  } @else if (contractReport(); as rep) {
+    <z-panel title="Frontend ↔ Backend Contract-Status" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="gradeBadgeStatus(rep.healthGrade)" [dot]="true">
+          Note {{ rep.healthGrade || '—' }}
+        </z-badge>
+        @if (methodMismatchCount(rep) > 0) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="highlightMethodMismatches.emit(rep)"
+          >
+            <z-icon name="warning" size="sm" />
+            Methoden-Konflikte im Graph zeigen
+          </button>
+        }
+        @if ((rep.brokenCalls ?? []).length > 0) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="highlightBrokenCalls.emit(rep)"
+          >
+            <z-icon name="center_focus_strong" size="sm" />
+            Defekte Dateien im Graph zeigen
+          </button>
+        }
+      </div>
+
+      <div class="z-stack">
+        <z-metrics>
+          <z-metric
+            label="Contract-Note"
+            [value]="rep.healthGrade || '—'"
+            [sub]="formatInt(rep.totalBackendRoutes) + ' Routen · ' + formatInt(rep.totalFrontendCalls) + ' Calls'"
+          />
+          <z-metric
+            label="Abdeckung"
+            [value]="formatInt(rep.coveragePercent)"
+            unit="%"
+            [percent]="clampPercent(rep.coveragePercent)"
+            [sub]="formatInt(rep.matchedCount) + ' zugeordnete Contracts'"
+          />
+          <z-metric
+            label="Methoden-Konflikte"
+            [value]="formatInt(methodMismatchCount(rep))"
+            sub="Abweichendes HTTP-Verb"
+          />
+          <z-metric
+            label="Defekte Frontend-Aufrufe"
+            [value]="formatInt(rep.brokenCallCount)"
+            sub="Ohne passende Backend-Route"
+          />
+          <z-metric
+            label="Ungenutzte Backend-Routen"
+            [value]="formatInt(rep.unusedRouteCount)"
+            sub="Ohne Frontend-Aufruf"
+          />
+          <z-metric
+            label="Zugeordnete Contracts"
+            [value]="formatInt(rep.matchedCount)"
+            sub="Verifiziert im Graph"
+          />
+        </z-metrics>
+
+        @if (rep.summary) {
+          <p class="body-sm gv4-muted-p">{{ rep.summary }}</p>
+        }
+      </div>
+    </z-panel>
+
+    @if ((rep.methodMismatches ?? []).length > 0) {
+      <section class="gv4-warning-box" aria-label="HTTP-Methoden-Konflikte">
+        <z-alert
+          status="danger"
+          role="alert"
+          [title]="formatInt(methodMismatchCount(rep)) + ' HTTP-Methoden-Konflikt(e) zwischen Frontend und Backend'"
+          icon="warning"
+        >
+          Der Pfad existiert im Backend, aber das Frontend verwendet ein anderes HTTP-Verb (z. B. POST statt PUT/PATCH oder DELETE).
+          <button
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            aria-label="Im Graph zeigen: HTTP-Methoden-Konflikte"
+            (click)="highlightMethodMismatches.emit(rep)"
+          >
+            Im Graph zeigen
+          </button>
+        </z-alert>
+
+        <z-table-container ariaLabel="HTTP-Methoden-Konflikte">
+          <table zTable>
+            <thead>
+              <tr>
+                <th scope="col">Frontend-Datei</th>
+                <th scope="col">Route</th>
+                <th scope="col">Frontend → Backend Verb</th>
+                <th scope="col">Backend-Handler</th>
+                <th scope="col">Hinweis</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (item of rep.methodMismatches ?? []; track (item.frontendFile || '') + item.route + (item.method || '') + $index) {
+                <tr>
+                  <td>
+                    @if (item.frontendFile) {
+                      <button
+                        type="button"
+                        class="gv4-link-btn mono-sm"
+                        [attr.aria-label]="formatFileLine(item.frontendFile, item.frontendLine) + ' im Graph inspizieren'"
+                        (click)="inspectNode.emit(item.frontendFile)"
+                      >
+                        {{ formatFileLine(item.frontendFile, item.frontendLine) }}
+                      </button>
+                    } @else {
+                      <span class="caption z-muted">—</span>
+                    }
+                  </td>
+                  <td>
+                    <span class="mono-sm gv4-mono-break">{{ item.route }}</span>
+                  </td>
+                  <td>
+                    <div class="z-cluster">
+                      <z-badge status="danger">{{ item.method || 'ANY' }}</z-badge>
+                      <span class="caption z-muted">≠</span>
+                      <z-badge status="success">{{ item.backendMethod || '—' }}</z-badge>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="gv4-cell-stack">
+                      @if (item.backendFile) {
+                        <button
+                          type="button"
+                          class="gv4-link-btn mono-sm"
+                          [attr.aria-label]="formatFileLine(item.backendFile, item.backendLine) + ' im Graph inspizieren'"
+                          (click)="inspectNode.emit(item.backendFile)"
+                        >
+                          {{ formatFileLine(item.backendFile, item.backendLine) }}
+                        </button>
+                      } @else {
+                        <span class="caption z-muted">—</span>
+                      }
+                      @if (item.handler) {
+                        <span class="caption z-muted mono-sm">{{ item.handler }}</span>
+                      }
+                    </div>
+                  </td>
+                  <td>
+                    <span class="body-sm z-muted">{{ item.detail || 'HTTP-Methode weicht vom Backend ab' }}</span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      </section>
+    }
+
+    @if ((rep.brokenCalls ?? []).length > 0) {
+      <section class="gv4-danger-box" aria-label="Defekte Frontend-API-Aufrufe">
+        <z-alert
+          status="danger"
+          role="alert"
+          [title]="formatInt(rep.brokenCallCount) + ' defekte Frontend-API-Aufrufe ohne Backend-Route'"
+          icon="error"
+        >
+          Diese Frontend-Aufrufe zeigen auf Endpunkte, die aktuell keinem erkannten Backend-Handler zugeordnet werden konnten.
+          <button
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            aria-label="Im Graph zeigen: defekte Frontend-API-Aufrufe"
+            (click)="highlightBrokenCalls.emit(rep)"
+          >
+            Im Graph zeigen
+          </button>
+        </z-alert>
+
+        <z-table-container ariaLabel="Defekte Frontend-API-Aufrufe">
+          <table zTable>
+            <thead>
+              <tr>
+                <th scope="col">Frontend-Datei</th>
+                <th scope="col">Aufgerufene Route</th>
+                <th scope="col">Methode</th>
+                <th scope="col">Hinweis</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (item of rep.brokenCalls ?? []; track (item.frontendFile || '') + item.route + $index) {
+                <tr>
+                  <td>
+                    @if (item.frontendFile) {
+                      <button
+                        type="button"
+                        class="gv4-link-btn mono-sm"
+                        [attr.aria-label]="formatFileLine(item.frontendFile, item.frontendLine) + ' im Graph inspizieren'"
+                        (click)="inspectNode.emit(item.frontendFile)"
+                      >
+                        {{ formatFileLine(item.frontendFile, item.frontendLine) }}
+                      </button>
+                    } @else {
+                      <span class="caption z-muted">—</span>
+                    }
+                  </td>
+                  <td>
+                    <span class="mono-sm gv4-mono-break">{{ item.route }}</span>
+                  </td>
+                  <td>
+                    <z-badge status="danger">{{ item.method || 'ANY' }}</z-badge>
+                  </td>
+                  <td>
+                    <span class="body-sm z-muted">{{ item.detail || 'Keine übereinstimmende Backend-Route gefunden' }}</span>
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      </section>
+    } @else if (methodMismatchCount(rep) === 0) {
+      <z-alert
+        status="success"
+        role="status"
+        aria-live="polite"
+        title="Keine defekten Frontend-API-Aufrufe oder Methoden-Konflikte erkannt"
+        icon="check_circle"
+      >
+        Alle erkannten Frontend-API-Calls passen inkl. HTTP-Methode auf gültige Backend-Routen.
+      </z-alert>
+    }
+
+    <z-panel title="Ungenutzte Backend-Routen" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge [status]="rep.unusedRouteCount > 0 ? 'warning' : 'success'">
+          {{ formatInt(rep.unusedRouteCount) }} Routen
+        </z-badge>
+      </div>
+
+      @if ((rep.unusedRoutes ?? []).length === 0) {
+        <span class="body-sm z-muted">
+          Alle erkannten Backend-Routen werden vom Frontend referenziert.
+        </span>
+      } @else {
+        <z-disclosure
+          title="Ungenutzte Backend-Routen anzeigen"
+          [summary]="formatInt((rep.unusedRoutes ?? []).length) + ' Routen ohne erkannten Frontend-Call'"
+          [open]="unusedRoutesOpen()"
+          (openChange)="unusedRoutesOpenChange.emit($event)"
+        >
+          <z-table-container ariaLabel="Ungenutzte Backend-Routen">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Methode</th>
+                  <th scope="col">Backend-Route</th>
+                  <th scope="col">Backend-Datei</th>
+                  <th scope="col">Handler</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of rep.unusedRoutes ?? []; track (item.method || '') + item.route + $index) {
+                  <tr>
+                    <td>
+                      <z-badge status="warning">{{ item.method || 'ANY' }}</z-badge>
+                    </td>
+                    <td>
+                      <span class="mono-sm gv4-mono-break">{{ item.backendRoute || item.route }}</span>
+                    </td>
+                    <td>
+                      @if (item.backendFile) {
+                        <button
+                          type="button"
+                          class="gv4-link-btn mono-sm"
+                          [attr.aria-label]="formatFileLine(item.backendFile, item.backendLine) + ' im Graph inspizieren'"
+                          (click)="inspectNode.emit(item.backendFile)"
+                        >
+                          {{ formatFileLine(item.backendFile, item.backendLine) }}
+                        </button>
+                      } @else {
+                        <span class="caption z-muted">—</span>
+                      }
+                    </td>
+                    <td>
+                      <span class="mono-sm z-muted">{{ item.handler || item.detail || '—' }}</span>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        </z-disclosure>
+      }
+    </z-panel>
+
+    <z-panel title="Zugeordnete API-Contracts (Matrix)" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        <z-badge status="success">
+          {{ formatInt(filteredMatchedContracts().length) }} / {{ formatInt((rep.matchedContracts ?? []).length) }} Contracts
+        </z-badge>
+      </div>
+
+      <div class="z-stack">
+        <div class="gv4-search-bar">
+          <div class="gv4-search-field">
+            <z-field label="Contracts durchsuchen (Datei, Methode, Route, Handler)">
+              <input
+                zInput
+                type="text"
+                name="contractSearch"
+                aria-label="Contracts durchsuchen (Datei, Methode, Route, Handler)"
+                placeholder="z. B. /api/workspaces, GET, api.service.ts …"
+                [ngModel]="contractSearch()"
+                (ngModelChange)="contractSearchChange.emit($event)"
+              />
+            </z-field>
+          </div>
+
+          @if (contractSearch().trim()) {
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="contractSearchChange.emit('')"
+            >
+              Filter leeren
+            </button>
+          }
+        </div>
+
+        @if (filteredMatchedContracts().length === 0) {
+          <z-empty-state title="Keine passenden Contracts gefunden">
+            @if ((rep.matchedContracts ?? []).length === 0) {
+              Im aktuellen Graph wurden noch keine zugeordneten Frontend↔Backend-Contracts erkannt.
+            } @else {
+              Kein Eintrag entspricht dem Suchbegriff „{{ contractSearch() }}“.
+            }
+          </z-empty-state>
+        } @else {
+          <z-table-container ariaLabel="Zugeordnete API-Contracts">
+            <table zTable>
+              <thead>
+                <tr>
+                  <th scope="col">Frontend-Datei</th>
+                  <th scope="col">API-Contract</th>
+                  <th scope="col">Backend-Handler</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (item of filteredMatchedContracts(); track (item.frontendFile || '') + item.route + (item.backendFile || '') + $index) {
+                  <tr>
+                    <td>
+                      @if (item.frontendFile) {
+                        <button
+                          type="button"
+                          class="gv4-link-btn mono-sm"
+                          [attr.aria-label]="item.frontendFile + ' im Graph inspizieren'"
+                          (click)="inspectNode.emit(item.frontendFile)"
+                        >
+                          {{ item.frontendFile }}
+                        </button>
+                      } @else {
+                        <span class="caption z-muted">—</span>
+                      }
+                    </td>
+                    <td>
+                      <div class="z-cluster">
+                        <z-badge [status]="httpMethodStatus(item.method)">
+                          {{ item.method || 'ANY' }}
+                        </z-badge>
+                        <span class="mono-sm gv4-mono-break">{{ item.route }}</span>
+                      </div>
+                    </td>
+                    <td>
+                      <div class="gv4-cell-stack">
+                        @if (item.backendFile) {
+                          <button
+                            type="button"
+                            class="gv4-link-btn mono-sm"
+                            [attr.aria-label]="formatFileLine(item.backendFile, item.backendLine) + ' im Graph inspizieren'"
+                            (click)="inspectNode.emit(item.backendFile)"
+                          >
+                            {{ formatFileLine(item.backendFile, item.backendLine) }}
+                          </button>
+                        } @else {
+                          <span class="caption z-muted">—</span>
+                        }
+                        @if (item.handler) {
+                          <span class="caption z-muted mono-sm">{{ item.handler }}</span>
+                        }
+                      </div>
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </z-table-container>
+        }
+      </div>
+    </z-panel>
+  }
+</div>

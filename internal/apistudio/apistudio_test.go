@@ -237,9 +237,9 @@ func TestDiscoverRoutesLiveZenitOps(t *testing.T) {
 	}
 
 	mustFind := map[string]string{
-		"GET /api/health":                         "internal/server/server.go",
-		"GET /api/workspaces":                     "internal/server/routes_core.go",
-		"POST /api/workspaces":                    "internal/server/routes_core.go",
+		"GET /api/health":                           "internal/server/server.go",
+		"GET /api/workspaces":                       "internal/server/routes_core.go",
+		"POST /api/workspaces":                      "internal/server/routes_core.go",
 		"GET /api/workspaces/{id}/api-studio/state": "internal/server/routes_devops.go",
 	}
 	foundRoutes := make(map[string]bool, len(mustFind))
@@ -547,15 +547,15 @@ func main() {
 		Method: "post",
 		URL:    "http://127.0.0.1:8080/ping",
 		Headers: map[string]string{
-			"Authorization":     "Bearer super-secret-jwt",
-			"Cookie":            "session=abc123",
-			"Set-Cookie":        "sid=xyz",
-			"X-API-Key":         "live_key_999",
-			"X-Zenit-Token":     "ztok_secret",
-			"X-Custom-Token":    "custom_tok",
-			"X-Webhook-Secret":  "whsec_12345",
-			"Content-Type":      "application/json",
-			"X-Correlation-Id":  "corr-42",
+			"Authorization":    "Bearer super-secret-jwt",
+			"Cookie":           "session=abc123",
+			"Set-Cookie":       "sid=xyz",
+			"X-API-Key":        "live_key_999",
+			"X-Zenit-Token":    "ztok_secret",
+			"X-Custom-Token":   "custom_tok",
+			"X-Webhook-Secret": "whsec_12345",
+			"Content-Type":     "application/json",
+			"X-Correlation-Id": "corr-42",
 		},
 		Body: `{"hello":"world"}`,
 		Assertions: []AssertionSpec{

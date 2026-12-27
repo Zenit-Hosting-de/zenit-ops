@@ -1,0 +1,92 @@
+<z-panel [title]="'WebSocket-Terminal — ' + host().name + ' (' + host().user + '@' + host().host + ')'">
+  <div class="z-cluster" zPanelActions>
+    <z-badge [status]="connected() ? 'success' : 'neutral'" [dot]="true">
+      {{ connected() ? 'Verbunden' : 'Getrennt' }}
+    </z-badge>
+    <z-badge status="neutral">{{ terminalCols() }}×{{ terminalRows() }}</z-badge>
+    @if (terminalExitCode() !== null) {
+      <z-badge [status]="terminalExitCode() === 0 ? 'info' : 'danger'">
+        Exit {{ terminalExitCode() }}
+      </z-badge>
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!connected()"
+      (click)="sendCtrlC()"
+      title="Laufenden Befehl unterbrechen (SIGINT / Ctrl+C)"
+    >
+      Ctrl+C
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [disabled]="!connected()"
+      (click)="sendCtrlD()"
+      title="End-of-File senden / Shell beenden (EOF / Ctrl+D)"
+    >
+      Ctrl+D
+    </button>
+    <button
+      [zBtn]="terminalAutoScroll() ? 'secondary' : 'ghost'"
+      size="sm"
+      type="button"
+      [attr.aria-pressed]="terminalAutoScroll()"
+      (click)="toggleTerminalAutoScroll()"
+      title="Automatisches Mitscrollen zur neuesten Terminal-Ausgabe umschalten"
+    >
+      <z-icon name="vertical_align_bottom" size="sm" />
+      {{ terminalAutoScroll() ? 'Auto-Scroll' : 'Auto-Scroll pausiert' }}
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [disabled]="!terminalOutput()"
+      (click)="onCopyOutput()"
+    >
+      <z-icon name="content_copy" size="sm" />
+      Kopieren
+    </button>
+    <button zBtn="ghost" size="sm" type="button" (click)="clearTerminalOutput()">
+      Clear
+    </button>
+    <button zBtn="danger" size="sm" type="button" (click)="disconnect()">
+      Trennen
+    </button>
+  </div>
+
+  @if (terminalExitMessage(); as exitMsg) {
+    <div class="ssh-terminal-exit-banner">
+      <z-alert
+        [status]="terminalExitCode() === 0 ? 'info' : 'warning'"
+        role="status"
+        aria-live="polite"
+        [title]="'Sitzung beendet (Exit-Code ' + terminalExitCode() + ')'"
+      >
+        {{ exitMsg }}
+      </z-alert>
+    </div>
+  }
+
+  <div class="ops-terminal">
+    <pre #terminalOut class="ops-terminal__out mono-sm" (scroll)="onTerminalScroll()">{{ terminalOutput() }}</pre>
+    <form class="ops-inline-input" (ngSubmit)="sendCommand()">
+      <input
+        zInput
+        [id]="'ssh-terminal-cmd-' + host().id"
+        [mono]="true"
+        name="cmdInput"
+        aria-label="SSH-Terminal-Befehl"
+        [ngModel]="cmdInput()"
+        (ngModelChange)="cmdInput.set($event)"
+        [disabled]="!connected()"
+        (keydown)="onTerminalInputKeydown($event)"
+        placeholder="Befehl eingeben und Enter drücken (↑/↓ Verlauf)..."
+      />
+      <button zBtn="primary" size="sm" type="submit" [disabled]="!connected()">Senden</button>
+    </form>
+  </div>
+</z-panel>

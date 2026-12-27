@@ -1,0 +1,112 @@
+<div class="z-stack mc-tab-body">
+  <div class="mc-history-head">
+    <div class="z-cluster">
+      <span class="caption z-muted">Letzte gespeicherte Läufe</span>
+      <z-badge status="neutral">{{ jobs().length }}</z-badge>
+    </div>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      [loading]="loading()"
+      (click)="refresh.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </div>
+
+  @if (jobs().length === 0) {
+    <p class="body-sm z-muted mc-empty-note">
+      Noch keine gespeicherten Jobs in diesem Workspace. Starte links eine Session oder Arbeitsrunde.
+    </p>
+  } @else {
+    <div class="mc-history-list">
+      @for (job of jobs(); track job.id) {
+        <article
+          class="mc-history-item"
+          [class.mc-history-item--failed]="job.status === 'FAILED'"
+        >
+          <div class="mc-history-item__top">
+            <div class="z-cluster">
+              <z-badge [status]="jobStatusBadge(job.status)" [dot]="true">
+                {{ job.status }}
+              </z-badge>
+              <z-badge status="neutral">{{ job.mode || 'chat' }}</z-badge>
+              <span class="title-sm">{{ job.agentName || 'master' }}</span>
+              <span class="caption z-mono z-subtle">{{ job.provider }}</span>
+            </div>
+            <span class="caption z-mono z-muted">
+              {{ formatDateTime(job.createdAt) }}
+            </span>
+          </div>
+
+          @if (job.model || job.effort || formatJobDuration(job) || (job.totalTokens && job.totalTokens > 0) || (job.costUsd && job.costUsd > 0)) {
+            <div class="z-cluster">
+              @if (job.model) {
+                <z-badge [status]="modelBadgeStatus(job.model)">{{ job.model }}</z-badge>
+              }
+              @if (job.effort) {
+                <z-badge status="neutral">{{ job.effort }}</z-badge>
+              }
+              @if (formatJobDuration(job); as dur) {
+                <z-badge status="neutral">{{ dur }}</z-badge>
+              }
+              @if (job.totalTokens && job.totalTokens > 0) {
+                <z-badge status="neutral">{{ formatTokens(job.totalTokens) }}&nbsp;Tok</z-badge>
+              }
+              @if (job.costUsd && job.costUsd > 0) {
+                <z-badge status="neutral">{{ formatCostUsd(job.costUsd) }}</z-badge>
+              }
+            </div>
+          }
+
+          @if (jobSummary(job); as summary) {
+            <p class="body-sm mc-history-summary" [title]="summary">
+              {{ summary }}
+            </p>
+          }
+
+          @if (job.error) {
+            <p class="caption mc-history-error">{{ job.error }}</p>
+          }
+
+          <div class="z-cluster">
+            <button
+              zBtn="secondary"
+              size="sm"
+              type="button"
+              [loading]="rerunningJobId() === job.id"
+              [disabled]="rerunningJobId() !== ''"
+              [attr.aria-label]="'Wiederholen: ' + (job.agentName || 'master') + ' (' + job.provider + ', ' + job.id + ')'"
+              (click)="rerunJob.emit(job)"
+            >
+              <z-icon name="replay" size="sm" />
+              Wiederholen
+            </button>
+            <button
+              zBtn="primary"
+              size="sm"
+              type="button"
+              [attr.aria-label]="'Mit Neon eskalieren: ' + (job.agentName || 'master') + ' (' + job.provider + ', ' + job.id + ')'"
+              (click)="escalateJob.emit(job)"
+            >
+              <z-icon name="bolt" size="sm" />
+              Mit Neon eskalieren
+            </button>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              [attr.aria-label]="'In Composer übernehmen: ' + (job.agentName || 'master') + ' (' + job.provider + ', ' + job.id + ')'"
+              (click)="replayJob.emit(job)"
+              title="Auftrag zum Anpassen in den Composer übernehmen"
+            >
+              In Composer
+            </button>
+          </div>
+        </article>
+      }
+    </div>
+  }
+</div>

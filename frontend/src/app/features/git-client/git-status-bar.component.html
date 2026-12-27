@@ -1,0 +1,112 @@
+<div class="gsb-stack">
+  <section class="gsb-bar" aria-label="Git-Status-Übersicht">
+    <div class="gsb-row">
+      <div class="z-cluster">
+        <span class="title-sm">{{ workspaceName() }}</span>
+
+        @if (status(); as st) {
+          @if (st.isGitRepo) {
+            <z-badge status="info">Branch: {{ st.branch || 'HEAD detached' }}</z-badge>
+            @if (st.headSha) {
+              <z-badge status="neutral">HEAD {{ shortShaFn(st.headSha) }}</z-badge>
+            }
+            <z-badge [status]="st.upstream ? 'neutral' : 'warning'">
+              {{ st.upstream || 'Kein Upstream' }}
+            </z-badge>
+            <z-badge [status]="st.ahead > 0 ? 'info' : 'neutral'">↑ {{ st.ahead }}</z-badge>
+            <z-badge [status]="st.behind > 0 ? 'warning' : 'neutral'">↓ {{ st.behind }}</z-badge>
+            <z-badge [status]="st.staged.length > 0 ? 'success' : 'neutral'">Staged: {{ st.staged.length }}</z-badge>
+            <z-badge [status]="st.unstaged.length > 0 ? 'warning' : 'neutral'">Unstaged: {{ st.unstaged.length }}</z-badge>
+            <z-badge [status]="st.untracked.length > 0 ? 'info' : 'neutral'">Untracked: {{ st.untracked.length }}</z-badge>
+            @if (st.clean && st.conflicted.length === 0) {
+              <z-badge status="success" [dot]="true">Sauber</z-badge>
+            }
+          } @else {
+            <z-badge status="warning" [dot]="true">Kein Git-Repository</z-badge>
+          }
+        } @else if (loadingStatus()) {
+          <z-badge status="info">Lade Git-Status …</z-badge>
+        }
+      </div>
+
+      <div class="z-cluster">
+        @if (detected(); as det) {
+          @if (det.detected && det.provider) {
+            <z-badge [status]="providerBadgeStatus(det.provider)">
+              {{ providerLabel(det.provider) }}
+            </z-badge>
+            @if (det.instanceName) {
+              <span class="caption z-muted">{{ det.instanceName }}</span>
+            }
+            @if (det.fullPath) {
+              @if (det.webUrl) {
+                <a class="gsb-link mono-sm" [href]="det.webUrl" target="_blank" rel="noopener noreferrer">
+                  {{ det.fullPath }}
+                  <z-icon name="open_in_new" size="sm" />
+                </a>
+              } @else {
+                <span class="mono-sm">{{ det.fullPath }}</span>
+              }
+            }
+          }
+        }
+
+        <z-badge [status]="tokenAuthBadgeStatus()" [dot]="true">
+          {{ tokenAuthLabel() }}
+        </z-badge>
+      </div>
+    </div>
+
+    @if (status()?.repoPath || status()?.lastCommitSubject) {
+      <div class="gsb-meta">
+        @if (status()?.repoPath; as rp) {
+          <span class="caption z-mono z-muted">{{ rp }}</span>
+        }
+        @if (status()?.lastCommitSubject; as subj) {
+          <span class="caption z-muted">Letzter Commit: {{ subj }}</span>
+        }
+      </div>
+    }
+  </section>
+
+  @if (statusError()) {
+    <z-alert status="danger" role="alert" title="Git-Status konnte nicht geladen werden" icon="error">
+      {{ statusError() }}
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="retryStatus.emit()">
+        Erneut versuchen
+      </button>
+    </z-alert>
+  }
+
+  @if (lastSyncResult(); as res) {
+    <z-alert
+      [status]="res.ok ? 'success' : 'danger'"
+      [attr.role]="res.ok ? 'status' : 'alert'"
+      [title]="syncResultTitle(res)"
+    >
+      <div class="z-cluster">
+        @if (res.branch) {
+          <z-badge status="info">Branch: {{ res.branch }}</z-badge>
+        }
+        @if (res.remote) {
+          <z-badge status="neutral">Remote: {{ res.remote }}</z-badge>
+        }
+        @if (res.authUsed) {
+          <z-badge status="success">Auth: {{ authUsedLabel(res.authUsed) }}</z-badge>
+        }
+        @if (res.commitSha) {
+          <z-badge status="neutral">SHA: {{ shortShaFn(res.commitSha) }}</z-badge>
+        }
+      </div>
+      @if (res.error) {
+        <p class="body-sm">{{ res.error }}</p>
+      }
+      @if (res.output) {
+        <pre class="gsb-pre mono-sm">{{ res.output }}</pre>
+      }
+      <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="dismissSyncResult.emit()">
+        Schließen
+      </button>
+    </z-alert>
+  }
+</div>

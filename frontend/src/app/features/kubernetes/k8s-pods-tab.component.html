@@ -1,0 +1,103 @@
+<z-table-container ariaLabel="Kubernetes Pods">
+  <table zTable>
+    <thead>
+      <tr>
+        <th scope="col">Pod</th>
+        <th scope="col">Namespace</th>
+        <th scope="col">Status</th>
+        <th scope="col" zNum>Ready</th>
+        <th scope="col" zNum>Restarts</th>
+        <th scope="col">Node</th>
+        <th scope="col">Aktionen</th>
+      </tr>
+    </thead>
+    <tbody>
+      @if (pods().length === 0) {
+        <tr>
+          <td colspan="7" class="z-muted">
+            {{ loadingResources() ? 'Lade Pods…' : (podError() ? 'Keine Pods verfügbar (siehe Hinweis oben).' : 'Keine Pods gefunden.') }}
+          </td>
+        </tr>
+      } @else {
+        @for (pod of pods(); track pod.namespace + '/' + pod.name) {
+          <tr>
+            <td>
+              <div class="z-mono">{{ pod.name }}</div>
+              @if ((pod.containers?.length ?? 0) > 1) {
+                <div class="k8s-pod-containers">
+                  @for (c of pod.containers ?? []; track c) {
+                    <z-badge status="neutral">{{ c }}</z-badge>
+                  }
+                </div>
+              }
+            </td>
+            <td class="z-mono">{{ pod.namespace }}</td>
+            <td>
+              <z-badge [status]="podPhaseStatus(pod.phase)" [dot]="true">
+                {{ pod.phase || 'Unknown' }}
+              </z-badge>
+            </td>
+            <td zNum>{{ pod.ready }}</td>
+            <td zNum>
+              @if (pod.restarts > 0) {
+                <z-badge [status]="pod.restarts >= 3 ? 'danger' : 'warning'">
+                  {{ pod.restarts }}
+                </z-badge>
+              } @else {
+                <span>0</span>
+              }
+            </td>
+            <td class="z-mono caption">{{ pod.node || '—' }}</td>
+            <td>
+              <div class="z-cluster">
+                <button
+                  zBtn="secondary"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="'Logs für Pod ' + pod.namespace + '/' + pod.name"
+                  [loading]="loadingLogs() && isSamePod(selectedPod(), pod)"
+                  (click)="viewLogs.emit(pod)"
+                >
+                  Logs
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="'Describe für Pod ' + pod.namespace + '/' + pod.name"
+                  (click)="inspectPod(pod, 'describe')"
+                >
+                  Describe
+                </button>
+                <button
+                  zBtn="ghost"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="'YAML für Pod ' + pod.namespace + '/' + pod.name"
+                  (click)="inspectPod(pod, 'yaml')"
+                >
+                  YAML
+                </button>
+                <button
+                  zBtn="danger"
+                  size="sm"
+                  type="button"
+                  [attr.aria-label]="'Neu starten: Pod ' + pod.namespace + '/' + pod.name"
+                  title="Pod löschen, damit der Controller ihn neu startet"
+                  [loading]="deletingPodKey() === podKey(pod)"
+                  [disabled]="deletingPodKey() === podKey(pod)"
+                  (click)="deletePod.emit(pod)"
+                >
+                  @if (deletingPodKey() !== podKey(pod)) {
+                    <z-icon name="restart_alt" size="sm" />
+                  }
+                  Neu starten
+                </button>
+              </div>
+            </td>
+          </tr>
+        }
+      }
+    </tbody>
+  </table>
+</z-table-container>

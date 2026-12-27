@@ -1,0 +1,85 @@
+.rel-stack {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.rel-note {
+  margin: 0;
+}
+
+.rel-toolbar {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.rel-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.rel-toolbar-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-2);
+}
+
+.rel-instance-field {
+  min-width: calc(var(--space-9) * 2.4);
+  flex: 1 1 220px;
+}
+
+.rel-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.rel-link:hover {
+  text-decoration: underline;
+}
+
+.rel-commits-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  border-radius: var(--radius-sm);
+}
+
+.rel-commits-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-raised);
+}
+
+.rel-col-nowrap {
+  white-space: nowrap;
+  width: 1%;
+  min-width: 76px;
+}
+
+.rel-commit-cell {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rel-commit-subject {
+  overflow-wrap: anywhere;
+}
+
+.rel-commit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

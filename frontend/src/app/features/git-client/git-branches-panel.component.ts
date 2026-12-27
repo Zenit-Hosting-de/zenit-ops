@@ -26,12 +26,18 @@ import {
   ZToast,
 } from 'zenit-ui';
 import { ForgeSyncApiService } from '../../core/forge-sync-api.service';
-import { ForgeInstance } from '../../core/forge.models';
+import type { ForgeInstance } from '../../core/forge.models';
 import { GitClientApiService } from '../../core/git-client-api.service';
-import { LocalBranchInfo } from '../../core/git-client.models';
+import type { LocalBranchInfo } from '../../core/git-client.models';
 import { extractError } from '../../core/utils/error.util';
 import { GitBranchDialogsComponent } from './git-branch-dialogs.component';
-import { ActionFeedback, shortSha, stripRemotePrefix, trackStatusBadge } from './git-ui.utils';
+import {
+  filterAndSortBranches,
+  shortSha,
+  stripRemotePrefix,
+  trackStatusBadge,
+} from './git-client-ui.util';
+import type { ActionFeedback } from './git-client-ui.util';
 
 @Component({
   selector: 'app-git-branches-panel',
@@ -53,253 +59,8 @@ import { ActionFeedback, shortSha, stripRemotePrefix, trackStatusBadge } from '.
     GitBranchDialogsComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: `
-    .gbp-stack { display: grid; gap: var(--space-4); min-width: 0; }
-    .gbp-section { display: grid; gap: var(--space-3); min-width: 0; }
-    .gbp-form-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); align-items: end; }
-    .gbp-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
-    .gbp-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-    .gbp-cell-stack { display: grid; gap: var(--space-1); min-width: 0; }
-    .gbp-output-box {
-      display: grid; gap: var(--space-2); padding: var(--space-3);
-      background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--radius-sm);
-    }
-    .gbp-output-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-    .gbp-output-pre {
-      margin: 0; padding: var(--space-3); background: var(--bg); border: 1px solid var(--border);
-      border-radius: var(--radius-sm); white-space: pre-wrap; word-break: break-word; overflow: auto;
-      max-height: calc(var(--space-9) * 3); color: var(--text);
-    }
-  `,
-  template: `
-    <div class="gbp-stack">
-      <z-panel title="Neuen Branch erstellen">
-        <form class="gbp-form-grid" (ngSubmit)="createAndCheckoutBranch()">
-          <z-field label="Neuer Branch-Name" for="gbp-new-branch" hint="Erstellt den Branch lokal und checkt ihn direkt aus">
-            <input
-              zInput
-              id="gbp-new-branch"
-              name="newBranchName"
-              type="text"
-              placeholder="feature/mein-feature"
-              [ngModel]="newBranchName()"
-              (ngModelChange)="newBranchName.set($event)"
-            />
-          </z-field>
-
-          <z-field label="Startpunkt / Basis-Ref (optional)" for="gbp-new-start" hint="Leer lassen für aktuellen HEAD">
-            <input
-              zInput
-              id="gbp-new-start"
-              name="newBranchStartPoint"
-              type="text"
-              placeholder="main"
-              [ngModel]="newBranchStartPoint()"
-              (ngModelChange)="newBranchStartPoint.set($event)"
-            />
-          </z-field>
-
-          <div class="gbp-row">
-            <button
-              zBtn="primary"
-              type="submit"
-              [loading]="creatingBranch()"
-              [disabled]="!newBranchName().trim() || creatingBranch() || !!branchActionKey()"
-            >
-              <z-icon name="add" size="sm" />
-              Erstellen &amp; auschecken
-            </button>
-          </div>
-        </form>
-      </z-panel>
-
-      <z-panel title="Branches, Merge &amp; Rebase">
-        <div class="z-cluster" zPanelActions>
-          @if (currentBranchName()) {
-            <z-badge status="success" [dot]="true">Aktiv: {{ currentBranchName() }}</z-badge>
-          }
-          <z-badge status="neutral">{{ filteredBranches().length }} Branch(es)</z-badge>
-          <button zBtn="secondary" size="sm" type="button" [loading]="loadingBranches()" (click)="loadBranches()">
-            <z-icon name="refresh" size="sm" />
-            Aktualisieren
-          </button>
-        </div>
-
-        <div class="gbp-section">
-          <div class="gbp-toolbar">
-            <div class="gbp-row">
-              <input
-                zInput
-                aria-label="Branches filtern"
-                name="branchSearch"
-                type="text"
-                placeholder="Branches durchsuchen..."
-                [ngModel]="branchSearch()"
-                (ngModelChange)="branchSearch.set($event)"
-              />
-              <z-checkbox [checked]="showRemoteBranches()" (checkedChange)="showRemoteBranches.set($event)">
-                Remote-Branches anzeigen
-              </z-checkbox>
-            </div>
-
-            <div class="gbp-row" role="group" aria-label="Merge-Optionen">
-              <span class="caption z-muted">Merge-Optionen:</span>
-              <z-checkbox [checked]="mergeNoFf()" (checkedChange)="onMergeNoFfChange($event)">--no-ff</z-checkbox>
-              <z-checkbox [checked]="mergeSquash()" (checkedChange)="onMergeSquashChange($event)">--squash</z-checkbox>
-            </div>
-          </div>
-
-          @if (branchesError()) {
-            <z-alert status="danger" title="Branches konnten nicht geladen werden" icon="error">
-              {{ branchesError() }}
-            </z-alert>
-          }
-
-          <app-git-branch-dialogs
-            [workspaceId]="workspaceId()"
-            [layerId]="layerId()"
-            [instances]="instances()"
-            [renamingBranch]="renamingBranch()"
-            [deletingBranch]="deletingBranch()"
-            (cancelRename)="renamingBranch.set('')"
-            (cancelDelete)="deletingBranch.set(null)"
-            (feedback)="branchFeedback.set($event)"
-            (completed)="onDialogCompleted()"
-          />
-
-          @if (branchFeedback(); as fb) {
-            <div class="gbp-output-box" role="region" aria-label="Branch-Aktionsausgabe">
-              <div class="gbp-output-head">
-                <div class="z-cluster">
-                  <z-icon name="terminal" size="sm" />
-                  <span class="title-sm">{{ fb.title }}</span>
-                  <z-badge [status]="fb.ok ? 'success' : 'danger'" [dot]="true">
-                    {{ fb.ok ? 'Erfolgreich' : 'Fehlgeschlagen' }}
-                  </z-badge>
-                </div>
-                <button zBtn="ghost" size="sm" type="button" (click)="branchFeedback.set(null)">
-                  <z-icon name="close" size="sm" />
-                  Schließen
-                </button>
-              </div>
-              @if (fb.error) {
-                <z-alert status="danger" title="Fehler" icon="error">{{ fb.error }}</z-alert>
-              }
-              @if (fb.output) {
-                <pre class="gbp-output-pre mono-sm">{{ fb.output }}</pre>
-              }
-            </div>
-          }
-
-          @if (filteredBranches().length === 0 && !loadingBranches()) {
-            <z-empty-state title="Keine Branches gefunden">
-              Es wurden keine passenden lokalen oder Remote-Branches gefunden.
-            </z-empty-state>
-          } @else if (filteredBranches().length > 0) {
-            <z-table-container ariaLabel="Lokale und Remote-Branches">
-              <table zTable>
-                <thead>
-                  <tr>
-                    <th>Branch</th>
-                    <th>Upstream &amp; Tracking</th>
-                    <th>Letzter Commit</th>
-                    <th>Aktionen</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  @for (b of filteredBranches(); track b.fullRef) {
-                    <tr>
-                      <td>
-                        <div class="gbp-row">
-                          <span class="mono-sm">{{ b.name }}</span>
-                          @if (b.current) {
-                            <z-badge status="success" [dot]="true">Aktiv</z-badge>
-                          }
-                          <z-badge [status]="b.remote ? 'neutral' : 'info'">{{ b.remote ? 'Remote' : 'Lokal' }}</z-badge>
-                        </div>
-                      </td>
-                      <td>
-                        <div class="gbp-cell-stack">
-                          <span class="mono-sm z-muted">{{ b.upstream || '—' }}</span>
-                          @if (b.trackStatus) {
-                            <div><z-badge [status]="trackBadgeFn(b.trackStatus)">{{ b.trackStatus }}</z-badge></div>
-                          }
-                        </div>
-                      </td>
-                      <td>
-                        <div class="gbp-cell-stack">
-                          <div class="gbp-row">
-                            @if (b.commitSha) {
-                              <span class="mono-sm">{{ shortShaFn(b.commitSha) }}</span>
-                            }
-                            <span class="body-sm">{{ b.commitSubject || '—' }}</span>
-                          </div>
-                          @if (b.commitDate) {
-                            <span class="caption z-muted">{{ b.commitDate }}</span>
-                          }
-                        </div>
-                      </td>
-                      <td>
-                        <div class="gbp-row">
-                          <button
-                            zBtn="secondary"
-                            size="sm"
-                            type="button"
-                            [loading]="branchActionKey() === 'checkout:' + b.fullRef"
-                            [disabled]="b.current || !!branchActionKey()"
-                            (click)="checkoutBranch(b)"
-                          >
-                            <z-icon name="swap_horiz" size="sm" />
-                            Checkout
-                          </button>
-
-                          <button
-                            zBtn="secondary"
-                            size="sm"
-                            type="button"
-                            [loading]="branchActionKey() === 'merge:' + b.fullRef"
-                            [disabled]="b.current || !!branchActionKey()"
-                            (click)="runMergeBranch(b)"
-                          >
-                            <z-icon name="call_merge" size="sm" />
-                            Merge
-                          </button>
-
-                          <button
-                            zBtn="secondary"
-                            size="sm"
-                            type="button"
-                            [loading]="branchActionKey() === 'rebase:' + b.fullRef"
-                            [disabled]="b.current || !!branchActionKey()"
-                            (click)="runRebaseBranch(b)"
-                          >
-                            <z-icon name="compare_arrows" size="sm" />
-                            Rebase
-                          </button>
-
-                          @if (!b.remote) {
-                            <button zBtn="ghost" size="sm" type="button" [disabled]="!!branchActionKey()" (click)="startRename(b.name)">
-                              <z-icon name="edit" size="sm" />
-                              Umbenennen
-                            </button>
-                          }
-
-                          <button zBtn="danger" size="sm" type="button" [disabled]="b.current || !!branchActionKey()" (click)="startDelete(b)">
-                            <z-icon name="delete" size="sm" />
-                            Löschen
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  }
-                </tbody>
-              </table>
-            </z-table-container>
-          }
-        </div>
-      </z-panel>
-    </div>
-  `,
+  templateUrl: './git-branches-panel.component.html',
+  styleUrl: './git-branches-panel.component.css',
 })
 export class GitBranchesPanelComponent {
   readonly workspaceId = input.required<string>();
@@ -334,25 +95,9 @@ export class GitBranchesPanelComponent {
 
   readonly currentBranchName = computed<string>(() => this.branches().find((b) => b.current)?.name ?? '');
 
-  readonly filteredBranches = computed<LocalBranchInfo[]>(() => {
-    const q = this.branchSearch().trim().toLowerCase();
-    const showRemote = this.showRemoteBranches();
-    return this.branches()
-      .filter((b) => (showRemote ? true : !b.remote))
-      .filter((b) => {
-        if (!q) return true;
-        return (
-          b.name.toLowerCase().includes(q) ||
-          (b.upstream ?? '').toLowerCase().includes(q) ||
-          (b.commitSubject ?? '').toLowerCase().includes(q)
-        );
-      })
-      .sort((a, b) => {
-        if (a.current !== b.current) return a.current ? -1 : 1;
-        if (a.remote !== b.remote) return a.remote ? 1 : -1;
-        return a.name.localeCompare(b.name);
-      });
-  });
+  readonly filteredBranches = computed<LocalBranchInfo[]>(() =>
+    filterAndSortBranches(this.branches(), this.branchSearch(), this.showRemoteBranches()),
+  );
 
   private reqSeq = 0;
   private lastContextKey = '';

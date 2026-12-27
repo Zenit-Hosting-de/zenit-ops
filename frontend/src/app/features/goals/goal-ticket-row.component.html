@@ -1,0 +1,120 @@
+@let t = task();
+<div
+  class="goal-ticket-row"
+  [class.goal-ticket-row--in_progress]="t.status === 'in_progress'"
+  [class.goal-ticket-row--review]="t.status === 'review'"
+  [class.goal-ticket-row--done]="t.status === 'done'"
+>
+  <div class="goal-ticket-row__head">
+    <div class="z-cluster">
+      <span class="goal-ticket-row__index z-mono">{{ index() + 1 }}</span>
+      <span class="title-sm">{{ t.title }}</span>
+      <z-badge [status]="categoryBadgeStatus(t.category)">
+        {{ categoryLabel(t.category) }}
+      </z-badge>
+      <z-badge [status]="taskStatusBadge(t.status)" [dot]="t.status === 'in_progress'">
+        {{ taskStatusLabel(t.status) }}
+      </z-badge>
+      <z-badge [status]="priorityBadgeStatus(t.priority)">
+        {{ priorityLabel(t.priority) }}
+      </z-badge>
+      <z-badge [status]="t.targetLayer ? 'info' : 'neutral'">
+        {{ layerLabel(t.targetLayer, layers()) }}
+      </z-badge>
+      @if (t.triageStatus) {
+        <z-badge
+          [status]="triageBadgeStatus(t.triageStatus)"
+          [dot]="t.triageStatus === 'running'"
+        >
+          {{ triageStatusLabel(t.triageStatus) }}
+        </z-badge>
+      }
+    </div>
+
+    <div class="z-cluster">
+      @if (t.dependsOn; as deps) {
+        @if (deps.length > 0) {
+          @for (depId of deps; track depId) {
+            <z-badge status="neutral">
+              <span aria-hidden="true">↳</span> {{ resolveTaskLabel(depId, siblingTasks()) }}
+            </z-badge>
+          }
+        }
+      }
+
+      @if (t.pipelineRunId; as runId) {
+        <a
+          class="goal-badge-link"
+          routerLink="/pipelines"
+          [queryParams]="{ runId: runId }"
+        >
+          <z-badge status="info">
+            <span class="z-mono">Pipeline {{ runId.slice(0, 8) }} <span aria-hidden="true">↗</span></span>
+          </z-badge>
+        </a>
+      }
+
+      @if (t.prUrls; as prUrls) {
+        @if (prUrls.length > 0) {
+          @for (prUrl of prUrls; track prUrl; let prIdx = $index) {
+            @if (safeExternalUrl(prUrl); as safeUrl) {
+              <a
+                class="goal-badge-link"
+                [href]="safeUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                [attr.aria-label]="prBadgeLabel(safeUrl, prIdx) + ' (öffnet in neuem Tab)'"
+              >
+                <z-badge status="success">{{ prBadgeLabel(safeUrl, prIdx) }} <span aria-hidden="true">↗</span></z-badge>
+              </a>
+            }
+          }
+        }
+      }
+
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="triagingTaskId() === t.id || t.triageStatus === 'running'"
+        [disabled]="triagingTaskId() === t.id || fixingTaskId() === t.id"
+        [attr.aria-label]="'KI prüfen: ' + t.title"
+        (click)="triage.emit(t)"
+      >
+        <z-icon name="psychology" size="sm" />
+        KI prüfen
+      </button>
+
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="fixingTaskId() === t.id"
+        [disabled]="triagingTaskId() === t.id || fixingTaskId() === t.id"
+        [attr.aria-label]="'Fix: ' + t.title"
+        (click)="fix.emit(t)"
+      >
+        <z-icon name="build" size="sm" />
+        Fix
+      </button>
+    </div>
+  </div>
+
+  @if (t.triageSummary) {
+    <div class="caption z-muted">
+      <strong>KI-Befund:</strong> {{ t.triageSummary }}
+    </div>
+  }
+
+  @if (t.triageError) {
+    <div class="goal-ticket-error caption" role="alert">
+      <strong>Triage-Fehler:</strong> {{ t.triageError }}
+    </div>
+  }
+
+  @if (t.lastError) {
+    <div class="goal-ticket-error caption" role="alert">
+      <strong>Letzter Fehler:</strong> {{ t.lastError }}
+    </div>
+  }
+</div>

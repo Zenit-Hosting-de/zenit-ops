@@ -260,9 +260,9 @@ func AntigravityPresetLayers(backendPath, frontendPath, uiPath, daemonPath strin
 }
 
 // SteuererHubPresetLayers returns a strict Hub-and-Spoke 5-layer multi-repo configuration:
-// - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon, and ui-lib.
-// - None of the 4 repositories communicate directly with each other (all cross-repo coordination routes through steuerer),
-//   with the sole explicit exception that frontend may directly request ui-lib.
+//   - steuerer (read-only Hub Orchestrator) distributes tasks to backend, frontend, daemon, and ui-lib.
+//   - None of the 4 repositories communicate directly with each other (all cross-repo coordination routes through steuerer),
+//     with the sole explicit exception that frontend may directly request ui-lib.
 func SteuererHubPresetLayers(hubPath, backendPath, frontendPath, uiPath, daemonPath string) []config.LayerConfig {
 	return []config.LayerConfig{
 		{

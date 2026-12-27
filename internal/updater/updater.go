@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	DefaultRepo   = "Zenit-Hosting-de/zenit-ops"
+	DefaultRepo    = "Zenit-Hosting-de/zenit-ops"
 	DefaultAPIBase = "https://api.github.com"
 )
 

@@ -536,11 +536,11 @@
                 </div>
                 <div class="ops-form-row">
                   <z-field label="Umgebung" [for]="'dp-env-' + pIdx">
-                    <input zInput [id]="'dp-env-' + pIdx" [name]="'dpEnv' + pIdx" [mono]="true" [ngModel]="prof.environment" (ngModelChange)="updateDeployProfile(pIdx, { environment: $event })" placeholder="prod oder staging" />
+                    <input zInput [id]="'dp-env-' + pIdx" [name]="'dpEnv' + pIdx" aria-label="Umgebung" [mono]="true" [ngModel]="prof.environment" (ngModelChange)="updateDeployProfile(pIdx, { environment: $event })" placeholder="prod oder staging" />
                   </z-field>
                   <z-field label="Modus" [for]="'dp-mode-' + pIdx">
                     <z-select>
-                      <select [id]="'dp-mode-' + pIdx" [name]="'dpMode' + pIdx" [ngModel]="prof.mode" (ngModelChange)="updateDeployProfile(pIdx, { mode: $event })">
+                      <select [id]="'dp-mode-' + pIdx" [name]="'dpMode' + pIdx" aria-label="Modus" [ngModel]="prof.mode" (ngModelChange)="updateDeployProfile(pIdx, { mode: $event })">
                         <option value="gitlab-ci">GitLab CI</option>
                         <option value="ssh">SSH-Server</option>
                         <option value="release-tag">Git Release-Tag</option>
@@ -549,17 +549,17 @@
                     </z-select>
                   </z-field>
                   <z-field label="Ziel-Branch" [for]="'dp-branch-' + pIdx">
-                    <input zInput [id]="'dp-branch-' + pIdx" [name]="'dpBranch' + pIdx" [mono]="true" [ngModel]="prof.targetBranch || ''" (ngModelChange)="updateDeployProfile(pIdx, { targetBranch: $event })" placeholder="main" />
+                    <input zInput [id]="'dp-branch-' + pIdx" [name]="'dpBranch' + pIdx" aria-label="Ziel-Branch" [mono]="true" [ngModel]="prof.targetBranch || ''" (ngModelChange)="updateDeployProfile(pIdx, { targetBranch: $event })" placeholder="main" />
                   </z-field>
                 </div>
                 @if (prof.mode === 'ssh' || prof.mode === 'webhook') {
                   <div class="ops-form-row">
                     <z-field [label]="prof.mode === 'webhook' ? 'Webhook-URL' : 'SSH-Ziel'" [for]="'dp-target-' + pIdx">
-                      <input zInput [id]="'dp-target-' + pIdx" [name]="'dpTarget' + pIdx" [mono]="true" [ngModel]="prof.target || ''" (ngModelChange)="updateDeployProfile(pIdx, { target: $event })" [placeholder]="prof.mode === 'webhook' ? 'https://n8n.example.com/webhook/...' : 'zenitd-prod'" />
+                      <input zInput [id]="'dp-target-' + pIdx" [name]="'dpTarget' + pIdx" [attr.aria-label]="prof.mode === 'webhook' ? 'Webhook-URL' : 'SSH-Ziel'" [mono]="true" [ngModel]="prof.target || ''" (ngModelChange)="updateDeployProfile(pIdx, { target: $event })" [placeholder]="prof.mode === 'webhook' ? 'https://n8n.example.com/webhook/...' : 'zenitd-prod'" />
                     </z-field>
                     @if (prof.mode === 'ssh') {
                       <z-field label="SSH-Befehl" [for]="'dp-cmd-' + pIdx">
-                        <input zInput [id]="'dp-cmd-' + pIdx" [name]="'dpCmd' + pIdx" [mono]="true" [ngModel]="prof.command || ''" (ngModelChange)="updateDeployProfile(pIdx, { command: $event })" placeholder="zenitd update --ref {{ '{{tag}}' }}" />
+                        <input zInput [id]="'dp-cmd-' + pIdx" [name]="'dpCmd' + pIdx" aria-label="SSH-Befehl" [mono]="true" [ngModel]="prof.command || ''" (ngModelChange)="updateDeployProfile(pIdx, { command: $event })" placeholder="zenitd update --ref {{ '{{tag}}' }}" />
                       </z-field>
                     }
                   </div>

@@ -1,0 +1,183 @@
+<z-panel title="Projekt-Abhängigkeits-Matrix (Cross-Repo Links)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <z-badge status="info">
+      {{ formatInt(projectMatrix().length) }} gerichtete Projekt-Beziehungen
+    </z-badge>
+    <z-badge status="neutral">
+      {{ formatInt((multiGraph().crossLayerLinks ?? []).length) }} Brücken gesamt
+    </z-badge>
+  </div>
+
+  @if (projectMatrix().length === 0) {
+    <z-empty-state title="Keine projektübergreifenden Abhängigkeiten erkannt">
+      @if (multiGraph().layerCount < 2) {
+        Wähle oben mindestens zwei Workspaces oder ein Multi-Layer-Projekt aus, um Cross-Projekt-Beziehungen zu sehen.
+      } @else {
+        Zwischen den ausgewählten Projekten wurden keine direkten HTTP-API-Aufrufe, gemeinsamen Paket-Imports oder Contract-Verknüpfungen erkannt.
+      }
+    </z-empty-state>
+  } @else {
+    <div class="z-stack">
+      <!-- Compact N x N Heat Matrix Grid (for 2..8 projects) -->
+      @if (layerGraphs().length >= 2 && layerGraphs().length <= 8) {
+        <z-table-container ariaLabel="Projekt-Abhängigkeits-Matrix Tabelle">
+          <table zTable class="gmp-matrix-table">
+            <caption class="z-visually-hidden">
+              Gerichtete Abhängigkeiten zwischen den ausgewählten Projekten
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Quelle → Ziel</th>
+                @for (col of layerGraphs(); track col.layerId || col.rootPath) {
+                  <th scope="col" class="mono-sm">{{ col.layerName || col.layerId }}</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of layerGraphs(); track row.layerId || row.rootPath) {
+                <tr>
+                  <th scope="row" class="mono-sm gmp-cell-strong">
+                    {{ row.layerName || row.layerId }}
+                  </th>
+                  @for (col of layerGraphs(); track col.layerId || col.rootPath) {
+                    <td>
+                      @if ((row.layerId || '') === (col.layerId || '')) {
+                        <span class="caption z-subtle" aria-hidden="true">—</span>
+                        <span class="z-visually-hidden">Nicht zutreffend</span>
+                      } @else if (matrixCell(row.layerId || '', col.layerId || ''); as cell) {
+                        @let cellKey = pairKey(cell.fromLayer, cell.toLayer);
+                        @let cellOpen = expandedPairs().has(cellKey);
+                        <button
+                          type="button"
+                          class="gmp-matrix-cell-btn"
+                          [class.gmp-matrix-cell-btn--warm]="cell.totalLinks >= 3 && cell.totalLinks < 10"
+                          [class.gmp-matrix-cell-btn--hot]="cell.totalLinks >= 10"
+                          [title]="cell.fromName + ' → ' + cell.toName + ': ' + cell.apiLinkCount + ' API, ' + cell.importLinkCount + ' Imports, ' + cell.contractCount + ' Contracts'"
+                          [attr.aria-label]="cell.fromName + ' nach ' + cell.toName + ': ' + cell.totalLinks + ' Verknüpfungen (' + cell.apiLinkCount + ' API, ' + cell.importLinkCount + ' Imports, ' + cell.contractCount + ' Contracts)'"
+                          [attr.aria-expanded]="cellOpen"
+                          [attr.aria-controls]="cellOpen ? pairDetailsId(cell.fromLayer, cell.toLayer) : null"
+                          (click)="togglePair.emit(cellKey)"
+                        >
+                          {{ cell.totalLinks }}
+                        </button>
+                      } @else {
+                        <span class="caption z-subtle">0</span>
+                      }
+                    </td>
+                  }
+                </tr>
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+
+      <!-- Detailed Interactive Relationship Cards -->
+      <div class="gmp-matrix-cards">
+        @for (rel of projectMatrix(); track pairKey(rel.fromLayer, rel.toLayer)) {
+          @let key = pairKey(rel.fromLayer, rel.toLayer);
+          @let isOpen = expandedPairs().has(key);
+          @let detailsId = pairDetailsId(rel.fromLayer, rel.toLayer);
+          <article
+            class="gmp-rel-card"
+            [class.gmp-rel-card--expanded]="isOpen"
+            [attr.aria-label]="rel.fromName + ' nach ' + rel.toName"
+          >
+            <div class="gmp-row-head">
+              <div class="z-cluster">
+                <z-badge status="info">{{ rel.fromName }}</z-badge>
+                <span class="z-muted" aria-hidden="true">→</span>
+                <span class="z-visually-hidden">nach</span>
+                <z-badge status="success">{{ rel.toName }}</z-badge>
+              </div>
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                [attr.aria-expanded]="isOpen"
+                [attr.aria-controls]="isOpen ? detailsId : null"
+                [attr.aria-label]="(isOpen ? 'Details ausblenden: ' : 'Details anzeigen: ') + rel.fromName + ' nach ' + rel.toName + ' (' + rel.totalLinks + ')'"
+                (click)="togglePair.emit(key)"
+              >
+                <z-icon [name]="isOpen ? 'expand_less' : 'expand_more'" size="sm" />
+                {{ isOpen ? 'Weniger' : 'Details (' + rel.totalLinks + ')' }}
+              </button>
+            </div>
+
+            <div class="z-cluster">
+              <z-badge [status]="rel.apiLinkCount > 0 ? 'info' : 'neutral'">
+                API-Links: {{ formatInt(rel.apiLinkCount) }}
+              </z-badge>
+              <z-badge [status]="rel.importLinkCount > 0 ? 'success' : 'neutral'">
+                Imports: {{ formatInt(rel.importLinkCount) }}
+              </z-badge>
+              <z-badge [status]="rel.contractCount > 0 ? 'warning' : 'neutral'">
+                Contracts: {{ formatInt(rel.contractCount) }}
+              </z-badge>
+            </div>
+
+            @if ((rel.sampleEndpoints ?? []).length > 0) {
+              <div class="z-stack gmp-stack-xs">
+                <span class="caption z-muted">
+                  Verbindende API-Endpoints (Klick übernimmt als Blast-Radius-Ziel):
+                </span>
+                <div class="gmp-chip-list">
+                  @for (ep of rel.sampleEndpoints ?? []; track ep) {
+                    <button
+                      type="button"
+                      class="gmp-endpoint-pill"
+                      [attr.aria-label]="'Blast-Radius simulieren für ' + ep"
+                      (click)="simulateTarget.emit(ep)"
+                    >
+                      <z-icon name="bolt" size="sm" />
+                      {{ ep }}
+                    </button>
+                  }
+                </div>
+              </div>
+            }
+
+            @if ((rel.samplePackages ?? []).length > 0) {
+              <div class="z-stack gmp-stack-xs">
+                <span class="caption z-muted">Geteilte Pakete / Module:</span>
+                <div class="gmp-chip-list">
+                  @for (pkg of rel.samplePackages ?? []; track pkg) {
+                    <z-badge status="neutral">{{ pkg }}</z-badge>
+                  }
+                </div>
+              </div>
+            }
+
+            @if (isOpen) {
+              @let pairLinks = linksForPair(rel.fromLayer, rel.toLayer);
+              <div
+                class="gmp-link-list"
+                [id]="detailsId"
+                role="region"
+                tabindex="0"
+                [attr.aria-label]="'Verknüpfungsdetails: ' + rel.fromName + ' nach ' + rel.toName"
+              >
+                @for (cl of pairLinks; track cl.fromNode + '->' + cl.toNode + ':' + cl.relation + ':' + $index) {
+                  <div class="gmp-link-row caption">
+                    <span class="z-mono gmp-break">
+                      {{ stripLayerPrefix(cl.fromNode) }} → {{ stripLayerPrefix(cl.toNode) }}
+                    </span>
+                    <div class="z-cluster">
+                      <z-badge status="neutral">{{ cl.relation }}</z-badge>
+                      @if (cl.route) {
+                        <z-badge status="info">{{ cl.route }}</z-badge>
+                      }
+                      @if (cl.package) {
+                        <z-badge status="success">{{ cl.package }}</z-badge>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+          </article>
+        }
+      </div>
+    </div>
+  }
+</z-panel>

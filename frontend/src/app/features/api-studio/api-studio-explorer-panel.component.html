@@ -64,45 +64,46 @@
         <div class="api-explorer-list" role="list" aria-label="Entdeckte API-Routen">
           @for (route of filteredRoutes(); track route.id) {
             @let isSelected = activeRouteSourceId() === route.id;
-            <button
-              type="button"
-              role="listitem"
-              class="api-item-card"
-              [class.api-item-card--selected]="isSelected"
-              [class.api-item-card--info]="!isSelected && normalizeMethod(route.method) === 'GET'"
-              [class.api-item-card--success]="!isSelected && normalizeMethod(route.method) === 'POST'"
-              [class.api-item-card--warning]="!isSelected && (normalizeMethod(route.method) === 'PUT' || normalizeMethod(route.method) === 'PATCH')"
-              [class.api-item-card--danger]="!isSelected && normalizeMethod(route.method) === 'DELETE'"
-              (click)="selectRoute.emit(route)"
-            >
-              <div class="api-row-between">
-                <div class="z-cluster">
-                  <z-badge [status]="methodBadgeStatus(route.method)">
-                    {{ normalizeMethod(route.method) }}
-                  </z-badge>
-                  <z-badge status="neutral">{{ route.framework }}</z-badge>
-                  @if (route.layerName) {
-                    <z-badge status="neutral">{{ route.layerName }}</z-badge>
+            <div class="api-explorer-item" role="listitem">
+              <button
+                type="button"
+                class="api-item-card"
+                [class.api-item-card--selected]="isSelected"
+                [class.api-item-card--info]="!isSelected && normalizeMethod(route.method) === 'GET'"
+                [class.api-item-card--success]="!isSelected && normalizeMethod(route.method) === 'POST'"
+                [class.api-item-card--warning]="!isSelected && (normalizeMethod(route.method) === 'PUT' || normalizeMethod(route.method) === 'PATCH')"
+                [class.api-item-card--danger]="!isSelected && normalizeMethod(route.method) === 'DELETE'"
+                (click)="selectRoute.emit(route)"
+              >
+                <div class="api-row-between">
+                  <div class="z-cluster">
+                    <z-badge [status]="methodBadgeStatus(route.method)">
+                      {{ normalizeMethod(route.method) }}
+                    </z-badge>
+                    <z-badge status="neutral">{{ route.framework }}</z-badge>
+                    @if (route.layerName) {
+                      <z-badge status="neutral">{{ route.layerName }}</z-badge>
+                    }
+                  </div>
+                </div>
+
+                <span class="mono-sm api-path-text" [title]="route.path">
+                  {{ route.path }}
+                </span>
+
+                <div class="api-row-between">
+                  <span
+                    class="caption z-mono api-source-line"
+                    [title]="route.file + ':' + route.line"
+                  >
+                    {{ route.file }}:{{ route.line }}
+                  </span>
+                  @if (route.handler) {
+                    <span class="caption z-muted api-truncate">{{ route.handler }}</span>
                   }
                 </div>
-              </div>
-
-              <span class="mono-sm api-path-text" [title]="route.path">
-                {{ route.path }}
-              </span>
-
-              <div class="api-row-between">
-                <span
-                  class="caption z-mono api-source-line"
-                  [title]="route.file + ':' + route.line"
-                >
-                  {{ route.file }}:{{ route.line }}
-                </span>
-                @if (route.handler) {
-                  <span class="caption z-muted api-truncate">{{ route.handler }}</span>
-                }
-              </div>
-            </button>
+              </button>
+            </div>
           }
         </div>
       }
@@ -215,44 +216,45 @@
       } @else {
         <div class="api-explorer-list" role="list" aria-label="Verlauf ausgeführter API-Requests">
           @for (entry of historyEntries(); track entry.id) {
-            <button
-              type="button"
-              role="listitem"
-              class="api-item-card"
-              [class.api-item-card--success]="!entry.error && entry.statusCode >= 200 && entry.statusCode < 300 && entry.allPassed"
-              [class.api-item-card--warning]="!entry.error && entry.statusCode >= 400 && entry.statusCode < 500"
-              [class.api-item-card--danger]="!!entry.error || entry.statusCode >= 500 || entry.statusCode === 0 || !entry.allPassed"
-              (click)="loadHistory.emit(entry)"
-            >
-              <div class="api-row-between">
-                <div class="z-cluster">
-                  <z-badge [status]="methodBadgeStatus(entry.method)">
-                    {{ normalizeMethod(entry.method) }}
-                  </z-badge>
-                  <z-badge [status]="httpStatusBadge(entry.statusCode, entry.error)">
-                    {{ entry.statusCode > 0 ? entry.statusCode : 'Fehler' }}
-                  </z-badge>
+            <div class="api-explorer-item" role="listitem">
+              <button
+                type="button"
+                class="api-item-card"
+                [class.api-item-card--success]="!entry.error && entry.statusCode >= 200 && entry.statusCode < 300 && entry.allPassed"
+                [class.api-item-card--warning]="!entry.error && entry.statusCode >= 400 && entry.statusCode < 500"
+                [class.api-item-card--danger]="!!entry.error || entry.statusCode >= 500 || entry.statusCode === 0 || !entry.allPassed"
+                (click)="loadHistory.emit(entry)"
+              >
+                <div class="api-row-between">
+                  <div class="z-cluster">
+                    <z-badge [status]="methodBadgeStatus(entry.method)">
+                      {{ normalizeMethod(entry.method) }}
+                    </z-badge>
+                    <z-badge [status]="httpStatusBadge(entry.statusCode, entry.error)">
+                      {{ entry.statusCode > 0 ? entry.statusCode : 'Fehler' }}
+                    </z-badge>
+                  </div>
+
+                  <div class="z-cluster">
+                    @if (hasHistorySnapshot(entry.id)) {
+                      <z-badge status="info">Vollständig</z-badge>
+                    }
+                    <z-badge [status]="entry.allPassed && !entry.error ? 'success' : 'danger'">
+                      {{ entry.allPassed && !entry.error ? 'OK' : 'Fehlgeschlagen' }}
+                    </z-badge>
+                  </div>
                 </div>
 
-                <div class="z-cluster">
-                  @if (hasHistorySnapshot(entry.id)) {
-                    <z-badge status="info">Vollständig</z-badge>
-                  }
-                  <z-badge [status]="entry.allPassed && !entry.error ? 'success' : 'danger'">
-                    {{ entry.allPassed && !entry.error ? 'OK' : 'Fehlgeschlagen' }}
-                  </z-badge>
+                <span class="mono-sm api-path-text" [title]="entry.url">
+                  {{ entry.url }}
+                </span>
+
+                <div class="api-row-between">
+                  <span class="caption z-mono z-muted">{{ formatNum(entry.latencyMs) }}&nbsp;ms</span>
+                  <span class="caption z-subtle">{{ formatTime(entry.timestamp) }}</span>
                 </div>
-              </div>
-
-              <span class="mono-sm api-path-text" [title]="entry.url">
-                {{ entry.url }}
-              </span>
-
-              <div class="api-row-between">
-                <span class="caption z-mono z-muted">{{ formatNum(entry.latencyMs) }}&nbsp;ms</span>
-                <span class="caption z-subtle">{{ formatTime(entry.timestamp) }}</span>
-              </div>
-            </button>
+              </button>
+            </div>
           }
         </div>
       }

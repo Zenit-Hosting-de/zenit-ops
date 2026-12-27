@@ -6,17 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/Zenit-Hosting-de/zenit-ops/internal/config"
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 // EntryType categorizes structured long-term knowledge items per workspace.
@@ -134,8 +133,12 @@ func (s *Store) statWorkspaceFile(wsID string) fileStamp {
 }
 
 func (s *Store) reloadWorkspaceLocked(wsID string) error {
+	return s.reloadWorkspaceFileLocked(wsID, true)
+}
+
+func (s *Store) reloadWorkspaceFileLocked(wsID string, force bool) error {
 	target := s.workspaceFilePath(wsID)
-	info, err := os.Stat(target)
+	f, err := os.Open(target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			s.entries[wsID] = []Entry{}
@@ -144,13 +147,25 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 		}
 		return fmt.Errorf("stat memory file %s: %w", filepath.Base(target), err)
 	}
-	raw, err := os.ReadFile(target)
+	defer f.Close()
+
+	info, err := f.Stat()
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			s.entries[wsID] = []Entry{}
-			s.stamps[wsID] = fileStamp{exists: false}
+		return fmt.Errorf("stat memory file %s: %w", filepath.Base(target), err)
+	}
+	stamp := fileStamp{
+		exists:  true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+	}
+	if !force {
+		if prev, known := s.stamps[wsID]; known && prev.equal(stamp) {
 			return nil
 		}
+	}
+
+	raw, err := io.ReadAll(f)
+	if err != nil {
 		return fmt.Errorf("read memory file %s: %w", filepath.Base(target), err)
 	}
 	entries, err := parseWorkspaceFile(wsID, raw)
@@ -158,11 +173,7 @@ func (s *Store) reloadWorkspaceLocked(wsID string) error {
 		return fmt.Errorf("parse memory file %s: %w", filepath.Base(target), err)
 	}
 	s.entries[wsID] = entries
-	s.stamps[wsID] = fileStamp{
-		exists:  true,
-		modTime: info.ModTime(),
-		size:    info.Size(),
-	}
+	s.stamps[wsID] = stamp
 	return nil
 }
 
@@ -178,11 +189,7 @@ func (s *Store) refreshWorkspaceIfChanged(wsID string) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur = s.statWorkspaceFile(wsID)
-	if prev, known = s.stamps[wsID]; known && prev.equal(cur) {
-		return
-	}
-	_ = s.reloadWorkspaceLocked(wsID)
+	_ = s.reloadWorkspaceFileLocked(wsID, false)
 }
 
 // Get returns a single entry by workspaceID and entryID.
@@ -605,288 +612,6 @@ func (s *Store) SyncToMarkdown(workspaceID, workspacePath string) error {
 	return err
 }
 
-// RenderRelevantPromptBlock formats a compact prompt section prioritizing pinned entries
-// plus top TF-IDF relevance-scored non-pinned entries matching ticketQuery, strictly capped
-// at maxChars runes (default 3000) including pinned entries so oversized notes cannot blow up prompts.
-func (s *Store) RenderRelevantPromptBlock(workspaceID, ticketQuery string, maxChars int) string {
-	wsID, err := validateWorkspaceID(workspaceID)
-	if err != nil {
-		return ""
-	}
-	if maxChars <= 0 {
-		maxChars = defaultPromptMaxChars
-	}
-
-	s.refreshWorkspaceIfChanged(wsID)
-
-	s.mu.RLock()
-	rawList := s.entries[wsID]
-	if len(rawList) == 0 {
-		s.mu.RUnlock()
-		return ""
-	}
-	list := make([]Entry, len(rawList))
-	for i, e := range rawList {
-		list[i] = cloneEntry(e)
-	}
-	s.mu.RUnlock()
-
-	q := strings.TrimSpace(ticketQuery)
-	qLower := strings.ToLower(q)
-	tokens := tokenizeQuery(q)
-	stats := buildCorpusStats(list, tokens)
-
-	type scoredEntry struct {
-		entry Entry
-		score float64
-	}
-
-	var pinned []scoredEntry
-	var unpinned []scoredEntry
-
-	for _, e := range list {
-		var sc float64
-		if q != "" {
-			sc = scoreEntryTFIDF(e, qLower, tokens, stats)
-		}
-		if e.Pinned {
-			pinned = append(pinned, scoredEntry{entry: e, score: sc})
-		} else if q == "" || sc > 0 {
-			unpinned = append(unpinned, scoredEntry{entry: e, score: sc})
-		}
-	}
-
-	if len(pinned) == 0 && len(unpinned) == 0 {
-		return ""
-	}
-
-	sort.Slice(pinned, func(i, j int) bool {
-		if pinned[i].score != pinned[j].score {
-			return pinned[i].score > pinned[j].score
-		}
-		return entryBefore(pinned[i].entry, pinned[j].entry)
-	})
-	sort.Slice(unpinned, func(i, j int) bool {
-		if unpinned[i].score != unpinned[j].score {
-			return unpinned[i].score > unpinned[j].score
-		}
-		return entryBefore(unpinned[i].entry, unpinned[j].entry)
-	})
-
-	const header = "## Langzeit-Speicher (Projekt-Wissen & ADRs)\n"
-	headerRunes := utf8.RuneCountInString(header)
-	if maxChars <= headerRunes {
-		return truncateRunes(header, maxChars)
-	}
-
-	var sb strings.Builder
-	sb.WriteString(header)
-	usedRunes := headerRunes
-
-	appendCapped := func(e Entry, minExcerpt int) bool {
-		remaining := maxChars - usedRunes
-		if remaining <= 0 {
-			return false
-		}
-		line := formatPromptEntryLine(e)
-		lineRunes := utf8.RuneCountInString(line)
-		if lineRunes <= remaining {
-			sb.WriteString(line)
-			usedRunes += lineRunes
-			return true
-		}
-		if remaining >= minExcerpt && remaining > 4 {
-			truncated := strings.TrimRight(truncateRunes(line, remaining-4), " \t\r\n") + "...\n"
-			if tRunes := utf8.RuneCountInString(truncated); tRunes <= remaining {
-				sb.WriteString(truncated)
-				usedRunes += tRunes
-			}
-		}
-		return false
-	}
-
-	// Prioritize pinned entries first while strictly enforcing the maxChars budget.
-	for _, item := range pinned {
-		if !appendCapped(item.entry, 40) {
-			break
-		}
-	}
-
-	// Fill remaining budget with top relevance-scored non-pinned entries.
-	for _, item := range unpinned {
-		if !appendCapped(item.entry, 100) {
-			break
-		}
-	}
-
-	return sb.String()
-}
-
-// ExtractFromPipelineSummary extracts and deduplicates concise learnings from completed
-// pipeline summaries and human-in-the-loop Q&As, persists them, and returns created entries.
-func (s *Store) ExtractFromPipelineSummary(
-	workspaceID, runID, ticket string,
-	summaries []string,
-	qaPairs [][2]string,
-) ([]Entry, error) {
-	wsID, err := validateWorkspaceID(workspaceID)
-	if err != nil {
-		return nil, err
-	}
-
-	source := "pipeline"
-	if trimmedRun := strings.TrimSpace(runID); trimmedRun != "" {
-		source = "pipeline:" + trimmedRun
-	}
-	cleanTicket := collapseWhitespace(ticket)
-
-	var candidates []Entry
-
-	for _, rawSummary := range summaries {
-		cleaned := cleanMarkdownNoise(rawSummary)
-		if utf8.RuneCountInString(cleaned) < 10 {
-			continue
-		}
-		layerTag, body := splitLeadingLayerTag(cleaned)
-		if utf8.RuneCountInString(body) < 8 {
-			body = cleaned
-		}
-		entryType := inferEntryType(body)
-		titleCore := firstClause(body, 72)
-		if titleCore == "" {
-			continue
-		}
-		title := titleCore
-		if layerTag != "" {
-			title = fmt.Sprintf("[%s] %s", layerTag, titleCore)
-		}
-		title = truncateRunes(title, 96)
-
-		content := truncateRunes(body, maxExtractedContent)
-		if cleanTicket != "" {
-			content = fmt.Sprintf("Ticket: %s\n%s", truncateRunes(cleanTicket, 140), content)
-		}
-
-		tags := []string{"auto-extracted", "pipeline"}
-		if layerTag != "" {
-			tags = append(tags, strings.ToLower(layerTag))
-		}
-		candidates = append(candidates, Entry{
-			WorkspaceID: wsID,
-			Type:        entryType,
-			Title:       title,
-			Content:     content,
-			Tags:        sanitizeTags(tags),
-			Pinned:      false,
-			Source:      source,
-		})
-	}
-
-	for _, pair := range qaPairs {
-		q := collapseWhitespace(pair[0])
-		a := collapseWhitespace(pair[1])
-		if a == "" {
-			continue
-		}
-		combined := q + " " + a
-		entryType := inferEntryType(combined)
-		if entryType == TypeConvention {
-			// Human answers during a blocked run usually codify architectural or product decisions.
-			entryType = TypeADR
-		}
-
-		var title string
-		if q != "" {
-			title = "Entscheidung: " + truncateRunes(firstClause(q, 76), 76)
-		} else {
-			title = "Klärung: " + truncateRunes(firstClause(a, 76), 76)
-		}
-
-		var contentBuilder strings.Builder
-		if cleanTicket != "" {
-			fmt.Fprintf(&contentBuilder, "Ticket: %s\n", truncateRunes(cleanTicket, 140))
-		}
-		if q != "" {
-			fmt.Fprintf(&contentBuilder, "Frage: %s\n", truncateRunes(q, 320))
-		}
-		fmt.Fprintf(&contentBuilder, "Antwort: %s", truncateRunes(a, 420))
-
-		candidates = append(candidates, Entry{
-			WorkspaceID: wsID,
-			Type:        entryType,
-			Title:       title,
-			Content:     contentBuilder.String(),
-			Tags:        sanitizeTags([]string{"auto-extracted", "pipeline", "human-qa"}),
-			Pinned:      false,
-			Source:      source,
-		})
-	}
-
-	if len(candidates) == 0 {
-		return []Entry{}, nil
-	}
-
-	unlock, err := acquireFileLock(s.workspaceFilePath(wsID)+".lock", fileLockTimeout, fileLockStaleAge)
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	if err := s.reloadWorkspaceLocked(wsID); err != nil {
-		return nil, err
-	}
-
-	existing := s.entries[wsID]
-	seenKeys := make(map[string]struct{}, len(existing)+len(candidates))
-	seenContents := make(map[string]struct{}, len(existing)+len(candidates))
-	for _, item := range existing {
-		seenKeys[dedupeKey(item.Type, item.Title)] = struct{}{}
-		seenContents[normalizeFingerprint(item.Content)] = struct{}{}
-	}
-
-	now := time.Now().UTC()
-	next := make([]Entry, len(existing), len(existing)+len(candidates))
-	copy(next, existing)
-	created := make([]Entry, 0, len(candidates))
-
-	for _, cand := range candidates {
-		key := dedupeKey(cand.Type, cand.Title)
-		fp := normalizeFingerprint(cand.Content)
-		if _, dup := seenKeys[key]; dup {
-			continue
-		}
-		if fp != "" {
-			if _, dup := seenContents[fp]; dup {
-				continue
-			}
-		}
-
-		cand.ID = newEntryID()
-		cand.WorkspaceID = wsID
-		cand.CreatedAt = now
-		cand.UpdatedAt = now
-
-		seenKeys[key] = struct{}{}
-		if fp != "" {
-			seenContents[fp] = struct{}{}
-		}
-		next = append(next, cand)
-		created = append(created, cloneEntry(cand))
-	}
-
-	if len(created) == 0 {
-		return []Entry{}, nil
-	}
-	if err := s.saveWorkspaceLocked(wsID, next); err != nil {
-		return nil, err
-	}
-	s.entries[wsID] = next
-	return created, nil
-}
-
 // --- Persistence helpers ---
 
 func (s *Store) loadAll() error {
@@ -968,40 +693,34 @@ func (s *Store) saveWorkspaceLocked(workspaceID string, entries []Entry) error {
 	data = append(data, '\n')
 
 	targetPath := s.workspaceFilePath(workspaceID)
-	tmp, err := os.CreateTemp(s.dir, ".ltm-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp memory store file: %w", err)
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
+	if err := fsutil.WriteFileAtomicWithDir(targetPath, data, 0o700, 0o600); err != nil {
+		var linkErr *os.LinkError
+		if errors.As(err, &linkErr) && linkErr.Op == "rename" {
+			return fmt.Errorf("rename memory store file: %w", err)
 		}
-	}()
-
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("chmod temp memory store file: %w", err)
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Op == "open" {
+			return fmt.Errorf("create temp memory store file: %w", err)
+		}
+		return fmt.Errorf("write memory store file: %w", err)
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write temp memory store file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("close temp memory store file: %w", err)
-	}
-	if err := os.Rename(tmpPath, targetPath); err != nil {
-		return fmt.Errorf("rename memory store file: %w", err)
-	}
-	cleanup = false
 
 	s.stamps[workspaceID] = s.statWorkspaceFile(workspaceID)
 	return nil
 }
 
+func newLockToken() (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d %d %s\n", os.Getpid(), time.Now().UTC().UnixNano(), hex.EncodeToString(nonce[:])), nil
+}
+
 // acquireFileLock creates an atomic cross-process advisory lockfile using O_CREATE|O_EXCL,
 // retrying up to timeout and automatically recovering stale locks older than staleAfter.
+// A unique PID + timestamp + random nonce token is written to the lockfile and verified before
+// removal so a slow holder never deletes a newer holder's lock.
 func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func(), error) {
 	if timeout <= 0 {
 		timeout = fileLockTimeout
@@ -1013,15 +732,34 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 		return nil, fmt.Errorf("ensure lock dir: %w", err)
 	}
 
+	token, err := newLockToken()
+	if err != nil {
+		return nil, fmt.Errorf("generate lock token for %s: %w", filepath.Base(lockPath), err)
+	}
+
 	deadline := time.Now().Add(timeout)
 	backoff := 2 * time.Millisecond
 	for {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
-			_, _ = fmt.Fprintf(f, "%d %d\n", os.Getpid(), time.Now().UTC().UnixNano())
-			_ = f.Close()
-			return func() {
+			_, writeErr := f.WriteString(token)
+			closeErr := f.Close()
+			if writeErr != nil || closeErr != nil {
 				_ = os.Remove(lockPath)
+				if writeErr != nil {
+					return nil, fmt.Errorf("write lock %s: %w", filepath.Base(lockPath), writeErr)
+				}
+				return nil, fmt.Errorf("close lock %s: %w", filepath.Base(lockPath), closeErr)
+			}
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					raw, readErr := os.ReadFile(lockPath)
+					if readErr != nil || string(raw) != token {
+						return
+					}
+					_ = os.Remove(lockPath)
+				})
 			}, nil
 		}
 		if !errors.Is(err, os.ErrExist) {
@@ -1041,531 +779,4 @@ func acquireFileLock(lockPath string, timeout, staleAfter time.Duration) (func()
 			backoff *= 2
 		}
 	}
-}
-
-// --- Scoring, sorting & formatting helpers ---
-
-var queryStopWords = map[string]struct{}{
-	// German stop words
-	"der": {}, "die": {}, "das": {}, "den": {}, "dem": {}, "des": {},
-	"ein": {}, "eine": {}, "einer": {}, "einem": {}, "einen": {}, "eines": {},
-	"und": {}, "oder": {}, "aber": {}, "doch": {}, "denn": {}, "weil": {}, "dass": {},
-	"wenn": {}, "als": {}, "wie": {}, "für": {}, "fuer": {}, "mit": {}, "von": {}, "vom": {},
-	"aus": {}, "bei": {}, "beim": {}, "nach": {}, "vor": {}, "über": {}, "ueber": {},
-	"unter": {}, "durch": {}, "auf": {}, "im": {}, "in": {}, "am": {}, "an": {}, "um": {},
-	"zu": {}, "zum": {}, "zur": {}, "ist": {}, "sind": {}, "war": {}, "waren": {},
-	"wird": {}, "werden": {}, "hat": {}, "haben": {}, "hatte": {}, "kann": {}, "können": {},
-	"koennen": {}, "soll": {}, "sollen": {}, "muss": {}, "müssen": {}, "muessen": {},
-	"nicht": {}, "kein": {}, "keine": {}, "auch": {}, "noch": {}, "nur": {}, "schon": {},
-	"sehr": {}, "mehr": {}, "hier": {}, "dort": {}, "dies": {}, "diese": {}, "dieser": {},
-	"dieses": {}, "alle": {}, "alles": {}, "wir": {}, "ihr": {}, "sie": {}, "ich": {},
-	"bitte": {}, "mal": {}, "sich": {}, "so": {}, "da": {}, "es": {}, "er": {},
-	// English stop words
-	"the": {}, "and": {}, "for": {}, "that": {}, "this": {}, "with": {}, "from": {},
-	"into": {}, "onto": {}, "over": {}, "under": {}, "about": {}, "above": {}, "below": {},
-	"between": {}, "through": {}, "during": {}, "before": {}, "after": {}, "are": {},
-	"was": {}, "were": {}, "been": {}, "being": {}, "have": {}, "has": {}, "had": {},
-	"does": {}, "did": {}, "will": {}, "would": {}, "shall": {}, "should": {}, "can": {},
-	"could": {}, "may": {}, "might": {}, "must": {}, "not": {}, "only": {}, "also": {},
-	"very": {}, "just": {}, "more": {}, "most": {}, "some": {}, "any": {}, "all": {},
-	"each": {}, "every": {}, "both": {}, "such": {}, "than": {}, "then": {}, "when": {},
-	"where": {}, "which": {}, "who": {}, "whom": {}, "whose": {}, "what": {}, "why": {},
-	"how": {}, "our": {}, "your": {}, "their": {}, "its": {}, "his": {}, "her": {},
-	"you": {}, "they": {}, "them": {}, "she": {}, "him": {}, "but": {}, "nor": {},
-	"yet": {}, "out": {}, "off": {}, "use": {}, "using": {}, "please": {}, "make": {},
-	"need": {}, "to": {}, "of": {}, "on": {}, "at": {}, "by": {}, "is": {}, "it": {},
-	"as": {}, "be": {}, "or": {}, "we": {}, "do": {},
-}
-
-type corpusStats struct {
-	docCount   int
-	avgDocLen  float64
-	docFreq    map[string]int
-}
-
-func buildCorpusStats(entries []Entry, tokens []string) corpusStats {
-	stats := corpusStats{
-		docCount: len(entries),
-		docFreq:  make(map[string]int, len(tokens)),
-	}
-	if len(entries) == 0 {
-		stats.avgDocLen = 1
-		return stats
-	}
-
-	totalLen := 0
-	for _, e := range entries {
-		totalLen += len(e.Title) + len(e.Content)
-		if len(tokens) == 0 {
-			continue
-		}
-		combined := strings.ToLower(e.Title + " " + e.Content + " " + string(e.Type) + " " + strings.Join(e.Tags, " "))
-		for _, tok := range tokens {
-			if strings.Contains(combined, tok) {
-				stats.docFreq[tok]++
-			}
-		}
-	}
-	stats.avgDocLen = float64(totalLen) / float64(len(entries))
-	if stats.avgDocLen < 32 {
-		stats.avgDocLen = 32
-	}
-	return stats
-}
-
-func scoreEntryTFIDF(e Entry, queryLower string, tokens []string, stats corpusStats) float64 {
-	titleLower := strings.ToLower(e.Title)
-	contentLower := strings.ToLower(e.Content)
-	typeLower := strings.ToLower(string(e.Type))
-	sourceLower := strings.ToLower(e.Source)
-	tagsLower := make([]string, len(e.Tags))
-	for i, tag := range e.Tags {
-		tagsLower[i] = strings.ToLower(tag)
-	}
-
-	var score float64
-
-	// Phrase matches give strong signal when the query contains multiple tokens.
-	if queryLower != "" && len(tokens) > 0 {
-		if strings.Contains(titleLower, queryLower) {
-			score += 14.0
-		}
-		if strings.Contains(contentLower, queryLower) {
-			score += 7.0
-		}
-	}
-
-	docLen := float64(len(e.Title) + len(e.Content))
-	if docLen < 16 {
-		docLen = 16
-	}
-	lengthNorm := 0.7 + 0.3*(docLen/stats.avgDocLen)
-
-	matchedTokens := 0
-	for _, tok := range tokens {
-		var tokScore float64
-
-		if tfTitle := strings.Count(titleLower, tok); tfTitle > 0 {
-			tokScore += 8.0 * (1.0 + math.Log(float64(tfTitle)))
-			if containsWord(titleLower, tok) {
-				tokScore += 3.5
-			}
-		}
-
-		for _, tag := range tagsLower {
-			if tag == tok {
-				tokScore += 11.0
-				break
-			}
-			if strings.Contains(tag, tok) {
-				tokScore += 5.5
-				break
-			}
-		}
-
-		if typeLower == tok {
-			tokScore += 6.5
-		} else if strings.Contains(typeLower, tok) {
-			tokScore += 3.0
-		}
-
-		if tfContent := strings.Count(contentLower, tok); tfContent > 0 {
-			// Sublinear TF weighting normalized by document length (BM25-inspired).
-			tfWeight := (1.0 + math.Log(float64(tfContent))) / lengthNorm
-			if containsWord(contentLower, tok) {
-				tfWeight *= 1.25
-			}
-			tokScore += 4.0 * tfWeight
-		}
-
-		if sourceLower != "" && strings.Contains(sourceLower, tok) {
-			tokScore += 1.0
-		}
-
-		if tokScore > 0 {
-			df := stats.docFreq[tok]
-			idf := 1.0
-			if stats.docCount > 0 {
-				idf = 1.0 + math.Log(float64(stats.docCount+1)/float64(df+1))
-			}
-			matchedTokens++
-			score += tokScore * idf
-		}
-	}
-
-	if len(tokens) > 1 && matchedTokens > 0 {
-		coverage := float64(matchedTokens) / float64(len(tokens))
-		score += 6.0 * coverage
-		if matchedTokens == len(tokens) {
-			score += 8.0
-		}
-	}
-
-	if score > 0 && e.Pinned {
-		score += 2.0
-	}
-
-	return score
-}
-
-func tokenizeQuery(q string) []string {
-	raw := strings.FieldsFunc(strings.ToLower(q), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-'
-	})
-	seen := make(map[string]struct{}, len(raw)*2)
-	tokens := make([]string, 0, len(raw))
-	add := func(tok string) {
-		tok = strings.Trim(tok, "-_")
-		if tok == "" {
-			return
-		}
-		if _, ok := seen[tok]; ok {
-			return
-		}
-		seen[tok] = struct{}{}
-		tokens = append(tokens, tok)
-	}
-
-	for _, part := range raw {
-		add(part)
-		if strings.ContainsAny(part, "-_") {
-			for _, sub := range strings.FieldsFunc(part, func(r rune) bool {
-				return r == '-' || r == '_'
-			}) {
-				if utf8.RuneCountInString(sub) >= 2 {
-					add(sub)
-				}
-			}
-		}
-	}
-
-	// Filter 1-char noise tokens and German/English stop words whenever meaningful tokens remain.
-	meaningful := make([]string, 0, len(tokens))
-	for _, tok := range tokens {
-		if utf8.RuneCountInString(tok) < 2 {
-			continue
-		}
-		if _, isStop := queryStopWords[tok]; isStop {
-			continue
-		}
-		meaningful = append(meaningful, tok)
-	}
-	if len(meaningful) > 0 {
-		return meaningful
-	}
-
-	// Fallback if query consisted solely of stop words or 1-char terms: keep non-trivial tokens.
-	if len(tokens) > 1 {
-		filtered := make([]string, 0, len(tokens))
-		for _, tok := range tokens {
-			if utf8.RuneCountInString(tok) >= 2 {
-				filtered = append(filtered, tok)
-			}
-		}
-		if len(filtered) > 0 {
-			return filtered
-		}
-	}
-	return tokens
-}
-
-func containsWord(haystack, needle string) bool {
-	idx := 0
-	for {
-		pos := strings.Index(haystack[idx:], needle)
-		if pos < 0 {
-			return false
-		}
-		start := idx + pos
-		end := start + len(needle)
-		leftOK := start == 0
-		if !leftOK {
-			r, _ := utf8.DecodeLastRuneInString(haystack[:start])
-			leftOK = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		rightOK := end == len(haystack)
-		if !rightOK {
-			r, _ := utf8.DecodeRuneInString(haystack[end:])
-			rightOK = !unicode.IsLetter(r) && !unicode.IsDigit(r)
-		}
-		if leftOK && rightOK {
-			return true
-		}
-		idx = start + 1
-	}
-}
-
-func sortEntriesDefault(entries []Entry) {
-	sort.Slice(entries, func(i, j int) bool {
-		return entryBefore(entries[i], entries[j])
-	})
-}
-
-func entryBefore(a, b Entry) bool {
-	if a.Pinned != b.Pinned {
-		return a.Pinned
-	}
-	if !a.UpdatedAt.Equal(b.UpdatedAt) {
-		return a.UpdatedAt.After(b.UpdatedAt)
-	}
-	if !a.CreatedAt.Equal(b.CreatedAt) {
-		return a.CreatedAt.After(b.CreatedAt)
-	}
-	return a.ID < b.ID
-}
-
-func formatPromptEntryLine(e Entry) string {
-	badge := strings.ToUpper(string(e.Type))
-	if e.Pinned {
-		badge += " | PINNED"
-	}
-	tagStr := ""
-	if len(e.Tags) > 0 {
-		quoted := make([]string, len(e.Tags))
-		for i, t := range e.Tags {
-			quoted[i] = "`" + t + "`"
-		}
-		tagStr = " (" + strings.Join(quoted, ", ") + ")"
-	}
-	compactContent := collapseWhitespace(e.Content)
-	return fmt.Sprintf("- **[%s] %s**%s: %s\n", badge, e.Title, tagStr, compactContent)
-}
-
-func renderMarkdownDocument(entries []Entry) string {
-	var sb strings.Builder
-	sb.WriteString("# Projekt-Gedächtnis (Zenit Ops)\n\n")
-	sb.WriteString("_Automatisch synchronisiert aus dem strukturierten Langzeit-Speicher (ADRs, Konventionen, Gotchas, API-Contracts, Infra & Snippets)._\n\n")
-
-	if len(entries) == 0 {
-		sb.WriteString("## Einträge\n\n")
-		sb.WriteString("_Noch keine Einträge im Langzeit-Speicher vorhanden._\n")
-		return sb.String()
-	}
-
-	var pinned []Entry
-	byType := make(map[EntryType][]Entry)
-	for _, e := range entries {
-		if e.Pinned {
-			pinned = append(pinned, e)
-		} else {
-			byType[e.Type] = append(byType[e.Type], e)
-		}
-	}
-
-	writeEntry := func(e Entry) {
-		prefix := ""
-		if e.Pinned {
-			prefix = "[PINNED] "
-		}
-		fmt.Fprintf(&sb, "### %s%s\n", prefix, e.Title)
-		meta := []string{fmt.Sprintf("**Typ:** `%s`", e.Type)}
-		if len(e.Tags) > 0 {
-			quoted := make([]string, len(e.Tags))
-			for i, t := range e.Tags {
-				quoted[i] = "`" + t + "`"
-			}
-			meta = append(meta, "**Tags:** "+strings.Join(quoted, ", "))
-		}
-		if e.Source != "" {
-			meta = append(meta, fmt.Sprintf("**Quelle:** `%s`", e.Source))
-		}
-		if !e.UpdatedAt.IsZero() {
-			meta = append(meta, "**Aktualisiert:** "+e.UpdatedAt.UTC().Format("2006-01-02"))
-		}
-		sb.WriteString("- " + strings.Join(meta, " | ") + "\n\n")
-		sb.WriteString(strings.TrimSpace(e.Content) + "\n\n")
-	}
-
-	if len(pinned) > 0 {
-		sb.WriteString("## Gepinnte Kern-Entscheidungen\n\n")
-		for _, e := range pinned {
-			writeEntry(e)
-		}
-	}
-
-	sections := []struct {
-		t     EntryType
-		title string
-	}{
-		{TypeADR, "Architektur-Entscheidungen (ADR)"},
-		{TypeAPIContract, "API-Contracts"},
-		{TypeConvention, "Konventionen"},
-		{TypeGotcha, "Bekannte Fallstricke (Gotchas)"},
-		{TypeInfra, "Infrastruktur & Betrieb"},
-		{TypeSnippet, "Code-Snippets"},
-	}
-
-	for _, sec := range sections {
-		items := byType[sec.t]
-		if len(items) == 0 {
-			continue
-		}
-		fmt.Fprintf(&sb, "## %s\n\n", sec.title)
-		for _, e := range items {
-			writeEntry(e)
-		}
-	}
-
-	return sb.String()
-}
-
-// --- Validation & extraction helpers ---
-
-func validateWorkspaceID(workspaceID string) (string, error) {
-	id := strings.TrimSpace(workspaceID)
-	if id == "" {
-		return "", errors.New("workspaceId is required")
-	}
-	if id == "." || id == ".." || strings.ContainsAny(id, `/\`) || strings.Contains(id, "..") {
-		return "", errors.New("invalid workspaceId")
-	}
-	return id, nil
-}
-
-func normalizeEntryType(t EntryType, defaultIfEmpty bool) (EntryType, error) {
-	norm := EntryType(strings.ToLower(strings.TrimSpace(string(t))))
-	if norm == "" && defaultIfEmpty {
-		return TypeConvention, nil
-	}
-	if !ValidEntryType(norm) {
-		return "", fmt.Errorf("invalid entry type %q (allowed: adr, convention, gotcha, api_contract, infra, snippet)", t)
-	}
-	return norm, nil
-}
-
-func sanitizeTags(tags []string) []string {
-	if len(tags) == 0 {
-		return []string{}
-	}
-	seen := make(map[string]struct{}, len(tags))
-	out := make([]string, 0, len(tags))
-	for _, raw := range tags {
-		t := strings.TrimSpace(raw)
-		if t == "" {
-			continue
-		}
-		key := strings.ToLower(t)
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, t)
-	}
-	return out
-}
-
-func cloneEntry(e Entry) Entry {
-	cp := e
-	if e.Tags != nil {
-		cp.Tags = make([]string, len(e.Tags))
-		copy(cp.Tags, e.Tags)
-	} else {
-		cp.Tags = []string{}
-	}
-	return cp
-}
-
-func dedupeKey(t EntryType, title string) string {
-	return string(t) + "|" + normalizeFingerprint(title)
-}
-
-func normalizeFingerprint(s string) string {
-	return strings.ToLower(collapseWhitespace(s))
-}
-
-func collapseWhitespace(s string) string {
-	return strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
-}
-
-func cleanMarkdownNoise(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	cleaned := make([]string, 0, len(lines))
-	for _, line := range lines {
-		l := strings.TrimSpace(line)
-		l = strings.TrimLeft(l, "#*-•> ")
-		l = strings.TrimSpace(l)
-		if l != "" {
-			cleaned = append(cleaned, l)
-		}
-	}
-	return strings.Join(cleaned, " ")
-}
-
-func splitLeadingLayerTag(s string) (string, string) {
-	if strings.HasPrefix(s, "[") {
-		if end := strings.Index(s, "]"); end > 1 && end <= 36 {
-			tag := strings.TrimSpace(s[1:end])
-			rest := strings.TrimSpace(s[end+1:])
-			if tag != "" && rest != "" {
-				return tag, rest
-			}
-		}
-	}
-	return "", s
-}
-
-func firstClause(s string, maxLen int) string {
-	s = collapseWhitespace(s)
-	if s == "" {
-		return ""
-	}
-	for _, sep := range []string{". ", "! ", "? ", "; ", " — ", " - "} {
-		if idx := strings.Index(s, sep); idx >= 12 && idx <= maxLen {
-			return strings.TrimSpace(s[:idx])
-		}
-	}
-	return strings.TrimRight(truncateRunes(s, maxLen), " ,;:-")
-}
-
-func inferEntryType(text string) EntryType {
-	lower := strings.ToLower(text)
-	switch {
-	case containsAnyKeyword(lower, "api-contract", "api contract", "openapi", "swagger", "endpoint", "dto", "schema", "grpc", "graphql", "rest api", "payload", "breaking change"):
-		return TypeAPIContract
-	case containsAnyKeyword(lower, "gotcha", "workaround", "caveat", "pitfall", "fallstrick", "achtung", "race condition", "deadlock", "bug", "regression", "hotfix"):
-		return TypeGotcha
-	case containsAnyKeyword(lower, "kubernetes", "k8s", "docker", "helm", "terraform", "nginx", "systemd", "ssh", "deploy", "ci/cd", "github actions", "ingress", "pod", "cluster", "postgres", "redis"):
-		return TypeInfra
-	case containsAnyKeyword(lower, "adr", "architektur", "architecture", "entscheidung", "decision", "design choice", "migration strategy"):
-		return TypeADR
-	case containsAnyKeyword(lower, "snippet", "command:", "befehl:", "```"):
-		return TypeSnippet
-	default:
-		return TypeConvention
-	}
-}
-
-func containsAnyKeyword(lower string, keywords ...string) bool {
-	for _, kw := range keywords {
-		if strings.Contains(lower, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-func truncateRunes(s string, max int) string {
-	if max <= 0 {
-		return ""
-	}
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	count := 0
-	for idx := range s {
-		if count == max {
-			return s[:idx]
-		}
-		count++
-	}
-	return s
-}
-
-func newEntryID() string {
-	var b [6]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("mem-%d", time.Now().UnixNano())
-	}
-	return "mem-" + hex.EncodeToString(b[:])
 }

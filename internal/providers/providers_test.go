@@ -1013,5 +1013,3 @@ func TestGeminiCLINestedStatsModelsTokensParsing(t *testing.T) {
 		t.Fatalf("combined stats should not double-count and should fill missing cache/model: %+v", p2.Usage)
 	}
 }
-
-

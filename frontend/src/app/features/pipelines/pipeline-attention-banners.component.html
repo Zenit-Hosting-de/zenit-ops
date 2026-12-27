@@ -1,7 +1,7 @@
 @let r = run();
 @let approvalItems = approvals();
 @if (approvalItems.length > 0) {
-  <section class="ops-approval-banner" role="region" aria-label="Upstream-Freigabe erforderlich">
+  <section class="ops-approval-banner" role="status" aria-live="polite" aria-label="Upstream-Freigabe erforderlich">
     <div class="ops-pipe-node__head">
       <div class="z-cluster">
         <z-badge status="warning" [dot]="true">
@@ -69,7 +69,7 @@
 <!-- Prominent Verifier CHANGES_REQUESTED Gate Callout -->
 @if (verifierChangesRequested() && r.synthesis; as syn) {
   @let reviewFindings = findings();
-  <section class="pipe-verifier-banner" role="region" aria-label="Verifier fordert Änderungen an">
+  <section class="pipe-verifier-banner" role="alert" aria-live="polite" aria-label="Verifier fordert Änderungen an">
     <div class="ops-pipe-node__head">
       <div class="z-cluster">
         <z-badge status="danger" [dot]="true">
@@ -137,7 +137,7 @@
 <!-- Interactive Parallel Human-in-the-Loop Banner when 1+ fan-out layers are BLOCKED -->
 @let blocked = blockedList();
 @if (blocked.length > 0) {
-  <section class="ops-approval-banner" role="region" aria-label="Blockierte Ebenen und Agent-Rückfragen">
+  <section class="ops-approval-banner" role="status" aria-live="polite" aria-label="Blockierte Ebenen und Agent-Rückfragen">
     <div class="ops-pipe-node__head">
       <div class="z-cluster">
         <z-badge status="warning" [dot]="true">
@@ -177,6 +177,7 @@
                 zInput
                 [id]="'hitl-answer-' + item.layerId"
                 [name]="'humanAnswer_' + item.layerId"
+                [attr.aria-label]="'Deine Antwort / Anweisung für ' + item.layerName"
                 rows="2"
                 [ngModel]="getDraft(item.layerId)"
                 (ngModelChange)="onDraftChange(item.layerId, $event)"

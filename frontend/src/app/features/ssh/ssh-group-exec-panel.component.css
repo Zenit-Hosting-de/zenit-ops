@@ -1,0 +1,23 @@
+:host {
+  display: block;
+}
+
+.ssh-exec-error-wrap {
+  padding-top: var(--space-3);
+}
+
+.ssh-exec-results {
+  padding-top: var(--space-4);
+}
+
+.ssh-exec-result-card {
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.ssh-exec-result-error {
+  color: var(--danger);
+}

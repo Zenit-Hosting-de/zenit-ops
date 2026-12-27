@@ -1,11 +1,15 @@
-<form class="auto-edit-box" (ngSubmit)="onSubmit()">
+<form
+  class="auto-edit-box"
+  (ngSubmit)="onSubmit()"
+  [attr.aria-label]="'Automation bearbeiten: ' + task().name"
+>
   <div class="z-cluster">
     <span class="title-sm">Automation bearbeiten</span>
     <z-badge [status]="getKindBadgeStatus(task().kind)">{{ getKindLabel(task().kind) }}</z-badge>
   </div>
 
   @if (editError(); as eErr) {
-    <z-alert status="danger" title="Eingabe prüfen" icon="error">
+    <z-alert status="danger" role="alert" title="Eingabe prüfen" icon="error">
       {{ eErr }}
     </z-alert>
   }

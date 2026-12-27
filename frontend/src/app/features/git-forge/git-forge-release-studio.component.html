@@ -1,0 +1,339 @@
+<div class="rel-stack">
+  @if (!workspaceId()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle zuerst einen Workspace aus, um Versionen zu planen, Changelogs zu generieren und Releases direkt auf GitHub oder GitLab zu veröffentlichen.
+    </z-empty-state>
+  } @else {
+    <!-- 1. Header / Toolbar -->
+    <section class="rel-toolbar" aria-label="Release-Studio Übersicht und Steuerung">
+      <div class="rel-toolbar-row">
+        <div class="z-cluster">
+          @if (effectiveDetected(); as det) {
+            @if (det.detected && det.provider) {
+              <z-badge [status]="providerBadgeStatus(det.provider)">
+                {{ providerLabel(det.provider) }}
+              </z-badge>
+              @if (det.instanceName || det.baseUrl) {
+                <span class="body-sm z-muted">
+                  {{ det.instanceName || hostFromUrl(det.baseUrl) }}
+                </span>
+              }
+              @if (det.fullPath) {
+                @if (det.webUrl) {
+                  <a
+                    class="rel-link mono-sm"
+                    [href]="det.webUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    {{ det.fullPath }}
+                    <z-icon name="open_in_new" size="sm" />
+                  </a>
+                } @else {
+                  <span class="mono-sm">{{ det.fullPath }}</span>
+                }
+              }
+              <z-badge [status]="det.hasAuth ? 'success' : 'warning'" [dot]="true">
+                {{ det.hasAuth ? 'Authentifiziert' : 'Kein Token' }}
+              </z-badge>
+            } @else {
+              <z-badge status="warning" [dot]="true">Kein Forge-Remote erkannt</z-badge>
+            }
+          } @else {
+            <z-badge status="neutral">Forge-Erkennung ausstehend</z-badge>
+          }
+
+          @if (plan(); as p) {
+            <z-badge status="info">
+              Branch: {{ p.branch || 'unbekannt' }}
+            </z-badge>
+            <z-badge [status]="p.dirtyCount > 0 ? 'warning' : 'success'" [dot]="true">
+              {{
+                p.dirtyCount > 0
+                  ? p.dirtyCount + ' uncommittete Änderungen'
+                  : 'Arbeitsbaum sauber'
+              }}
+            </z-badge>
+            <z-badge status="neutral">
+              Letzter Tag: {{ activeChangelog()?.latestTag || 'keiner' }}
+            </z-badge>
+          }
+        </div>
+
+        <div class="z-cluster">
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="loadingPlan()"
+            (click)="loadPlan({ fetchTags: true })"
+          >
+            <z-icon name="sync" size="sm" />
+            Tags vom Remote fetchen &amp; neu planen
+          </button>
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [loading]="refining()"
+            (click)="refineWithAI()"
+          >
+            <z-icon name="auto_awesome" size="sm" />
+            Per KI verfeinern ({{ state.activeProvider() }})
+          </button>
+          <button
+            zBtn="ghost"
+            size="sm"
+            type="button"
+            [disabled]="!releaseBody().trim()"
+            (click)="copyMarkdown()"
+          >
+            <z-icon name="content_copy" size="sm" />
+            Markdown kopieren
+          </button>
+        </div>
+      </div>
+
+      @if (instances().length > 0) {
+        <div class="rel-toolbar-controls">
+          <div class="rel-instance-field">
+            <z-field label="Instanz-Override (optional)" for="rel-instance-override">
+              <z-select>
+                <select
+                  id="rel-instance-override"
+                  name="selectedInstanceId"
+                  [ngModel]="selectedInstanceId()"
+                  (ngModelChange)="onInstanceOverrideChange($event)"
+                >
+                  <option value="">Automatisch erkannt</option>
+                  @for (inst of instances(); track inst.id) {
+                    <option [value]="inst.id">
+                      {{ inst.name }} ({{ inst.provider }} · {{ inst.baseUrl }})
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+          <span class="caption z-muted">
+            Überschreibt bei Bedarf die automatisch aus dem Git-Remote ermittelte GitHub-/GitLab-Instanz für Fetch, Push &amp; Release.
+          </span>
+        </div>
+      }
+    </section>
+
+    @if (planError()) {
+      <z-alert status="danger" role="alert" title="Release-Plan konnte nicht geladen werden" icon="error">
+        {{ planError() }}
+      </z-alert>
+    }
+
+    <!-- 1b. Release Preflight & KI-Planung -->
+    <app-release-studio-preflight-panel
+      [preflightResult]="preflightResult()"
+      [preflightError]="preflightError()"
+      [runningPreflight]="runningPreflight()"
+      [aiPlanResult]="aiPlanResult()"
+      [launchingAIPlan]="launchingAIPlan()"
+      (runPreflight)="runPreflight()"
+      (launchAIPlan)="launchAIPlan()"
+    />
+
+    <!-- 1c. Multi-Repo Release-Matrix -->
+    <app-release-studio-multi-repo-matrix
+      [multiPlan]="multiPlan()"
+      [multiPlanError]="multiPlanError()"
+      [loadingMultiPlan]="loadingMultiPlan()"
+      [open]="multiMatrixOpen()"
+      (openChange)="multiMatrixOpen.set($event)"
+      (analyze)="loadMultiRepoReleasePlan()"
+    />
+
+    @if (!plan() && !loadingPlan() && !planError()) {
+      <z-empty-state title="Noch kein Release-Plan geladen">
+        Lade den aktuellen Git- und Forge-Status, um Version, Changelog und Release-Pipeline vorzubereiten.
+        <button zEmptyAction zBtn="primary" type="button" (click)="loadPlan()">
+          Release-Plan laden
+        </button>
+      </z-empty-state>
+    }
+
+    @if (plan(); as p) {
+      @if (activeChangelog(); as cl) {
+        <div class="ops-grid-2">
+          <!-- LEFT COLUMN: Version-Picker, Changelog Editor, 1-Klick Release-Pipeline, Commits -->
+          <div class="rel-stack">
+            <!-- 2 & 3. Version-Picker & Release-Notes Editor -->
+            <app-release-studio-version-changelog
+              [changelog]="cl"
+              [branch]="p.branch"
+              [bumpButtons]="bumpButtons()"
+              [selectedBump]="selectedBump()"
+              [tagName]="tagName()"
+              [releaseName]="releaseName()"
+              [targetRef]="targetRef()"
+              [releaseBody]="releaseBody()"
+              [regeneratingChangelog]="regeneratingChangelog()"
+              [showExistingChangelog]="showExistingChangelog()"
+              (selectBump)="selectBumpOption($event)"
+              (tagNameChange)="onTagNameInput($event)"
+              (releaseNameChange)="releaseName.set($event)"
+              (targetRefChange)="targetRef.set($event)"
+              (releaseBodyChange)="releaseBody.set($event)"
+              (regenerate)="regenerateForCurrentTag()"
+              (toggleExistingChangelog)="toggleExistingChangelog()"
+              (closeExistingChangelog)="showExistingChangelog.set(false)"
+              (resetBody)="resetBodyToGenerated()"
+            />
+
+            <!-- 4. 1-Klick End-to-End Release-Pipeline -->
+            <app-release-studio-pipeline-panel
+              [dirtyCount]="p.dirtyCount"
+              [activeLayerConfig]="activeLayerConfig()"
+              [tagName]="tagName()"
+              [enabledStepCount]="enabledPipelineStepCount()"
+              [writeChangelogFile]="writeChangelogFile()"
+              [commitChangelog]="commitChangelog()"
+              [pushBranch]="pushBranch()"
+              [createTag]="createTag()"
+              [pushTag]="pushTag()"
+              [publishForgeRelease]="publishForgeRelease()"
+              [draft]="draft()"
+              [prerelease]="prerelease()"
+              [useTokenHttps]="useTokenHttps()"
+              [commitMessage]="commitMessage()"
+              [publishing]="publishing()"
+              [canPublish]="canPublish()"
+              [creatingTagOnly]="creatingTagOnly()"
+              [canCreateTagOnly]="canCreateTagOnly()"
+              [lastTagResult]="lastTagResult()"
+              [publishResult]="publishResult()"
+              (writeChangelogFileChange)="onWriteChangelogChange($event)"
+              (commitChangelogChange)="commitChangelog.set($event)"
+              (pushBranchChange)="pushBranch.set($event)"
+              (createTagChange)="createTag.set($event)"
+              (pushTagChange)="pushTag.set($event)"
+              (publishForgeReleaseChange)="publishForgeRelease.set($event)"
+              (draftChange)="draft.set($event)"
+              (prereleaseChange)="prerelease.set($event)"
+              (useTokenHttpsChange)="useTokenHttps.set($event)"
+              (commitMessageChange)="commitMessage.set($event)"
+              (publish)="publishRelease()"
+              (createTagOnly)="createTagOnly()"
+            />
+
+            <!-- 5a. Commits seit letztem Tag -->
+            <z-panel
+              [title]="
+                'Commits seit ' +
+                (cl.latestTag || 'Repository-Start') +
+                ' (' +
+                cl.commits.length +
+                ')'
+              "
+            >
+              <div class="rel-commits-scroll">
+                <z-table-container ariaLabel="Commits seit letztem Tag">
+                  <table zTable>
+                    <thead>
+                      <tr>
+                        <th class="rel-col-nowrap">Hash</th>
+                        <th>Nachricht &amp; Metadaten</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      @if (cl.commits.length === 0) {
+                        <tr>
+                          <td colspan="2" class="z-muted">
+                            Keine neuen Commits seit dem letzten Tag vorhanden.
+                          </td>
+                        </tr>
+                      } @else {
+                        @for (c of cl.commits; track c.hash) {
+                          <tr>
+                            <td class="z-mono mono-sm rel-col-nowrap">{{ c.short || shortSha(c.hash) }}</td>
+                            <td>
+                              <div class="rel-commit-cell">
+                                <span class="body-sm rel-commit-subject">{{ c.subject }}</span>
+                                <div class="rel-commit-meta caption z-muted">
+                                  <span>{{ c.author }}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span class="mono-sm">{{ formatDate(c.date) }}</span>
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        }
+                      }
+                    </tbody>
+                  </table>
+                </z-table-container>
+              </div>
+            </z-panel>
+          </div>
+
+          <!-- RIGHT COLUMN: Release-Checkliste & Lokale Git-Tags vs. Veröffentlichte Releases -->
+          <div class="rel-stack">
+            <!-- 5b. Release-Checkliste -->
+            <z-panel title="Release-Checkliste">
+              <div class="z-cluster" zPanelActions>
+                <z-badge
+                  [status]="
+                    checklist().length > 0 && completedChecklistCount() === checklist().length
+                      ? 'success'
+                      : 'neutral'
+                  "
+                >
+                  {{ completedChecklistCount() }} / {{ checklist().length }} erledigt
+                </z-badge>
+                <button
+                  zBtn="primary"
+                  size="sm"
+                  type="button"
+                  [loading]="savingChecklist()"
+                  (click)="saveChecklist()"
+                >
+                  <z-icon name="save" size="sm" />
+                  Speichern
+                </button>
+              </div>
+
+              @if (checklist().length === 0) {
+                <p class="body-sm z-muted rel-note">
+                  Keine Checklisten-Einträge für diesen Workspace vorhanden.
+                </p>
+              } @else {
+                <div class="ops-check-list">
+                  @for (item of checklist(); track item.id; let i = $index) {
+                    <div class="ops-check-row">
+                      <div class="ops-check-row__label">
+                        <z-checkbox
+                          [checked]="item.done"
+                          (checkedChange)="toggleChecklistItem(i, $event)"
+                          [ariaLabel]="item.label"
+                        />
+                        <span class="body-sm">{{ item.label }}</span>
+                      </div>
+                      @if (item.done) {
+                        <z-badge status="success">Erledigt</z-badge>
+                      } @else {
+                        <z-badge status="neutral">Offen</z-badge>
+                      }
+                    </div>
+                  }
+                </div>
+              }
+            </z-panel>
+
+            <!-- 5c. Lokale Git-Tags vs. Veröffentlichte GitHub/GitLab Releases -->
+            <app-release-studio-tags-panel
+              [localTags]="cl.tags"
+              [remoteReleases]="p.remoteReleases"
+              [remoteReleasesError]="p.remoteReleasesError ?? ''"
+            />
+          </div>
+        </div>
+      }
+    }
+  }
+</div>

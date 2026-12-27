@@ -297,8 +297,9 @@ func TestEngineTickLifecycleAndAutoRetry(t *testing.T) {
 		{ID: "backend", Name: "Backend", Role: "backend"},
 		{ID: "frontend", Name: "Frontend", Role: "frontend"},
 	}, mp)
-	eng.Start()
-	defer eng.Stop()
+	// Do not start the background loop here so manual TickWorkspace and OnPipelineUpdate
+	// assertions run deterministically without racing against NotifyWorkspace wakeups.
+	// (Background loop execution and Start/Stop lifecycle are covered by TestEngineLifecycleAndFacadeMethods.)
 
 	goal, err := eng.CreateGoal(ws.ID, Goal{
 		Title:             "Feature X",
@@ -328,17 +329,13 @@ func TestEngineTickLifecycleAndAutoRetry(t *testing.T) {
 	// Tick workspace synchronously: should start only task 0 (backend) because task 1 depends on task 0.
 	tickRes := eng.TickWorkspace(ws.ID)
 	if len(tickRes.Started) != 1 || tickRes.Started[0] != createdTasks[0].ID {
-		// It might already have been started by NotifyWorkspace in the background goroutine.
-		t0, _ := taskStore.Get(ws.ID, createdTasks[0].ID)
-		if t0.Status != tasks.StatusInProgress || t0.PipelineRunID == "" {
-			t.Fatalf("expected task 0 to be started, tickRes=%+v task0=%+v", tickRes, t0)
-		}
+		t.Fatalf("expected only task 0 to be started, tickRes=%+v", tickRes)
 	}
 
 	t0, _ := taskStore.Get(ws.ID, createdTasks[0].ID)
 	runID := t0.PipelineRunID
-	if runID == "" {
-		t.Fatalf("expected task 0 to have PipelineRunID set")
+	if t0.Status != tasks.StatusInProgress || runID == "" {
+		t.Fatalf("expected task 0 to be in_progress with PipelineRunID set, got %+v", t0)
 	}
 
 	// Release provider goroutine so run completes cleanly.
@@ -352,22 +349,25 @@ func TestEngineTickLifecycleAndAutoRetry(t *testing.T) {
 		AbortReason: "transient error",
 	})
 
-	// Wait briefly for retry state (or check directly; note background loop might re-pick it, so pause goal first).
 	t0AfterFail, _ := taskStore.Get(ws.ID, createdTasks[0].ID)
-	if t0AfterFail.AutoRetryCount < 1 {
-		t.Fatalf("expected AutoRetryCount >= 1 after first failure, got %+v", t0AfterFail)
+	if t0AfterFail.AutoRetryCount != 1 || t0AfterFail.Status != tasks.StatusBacklog || t0AfterFail.PipelineRunID != "" {
+		t.Fatalf("expected AutoRetryCount=1, status=backlog, and cleared PipelineRunID after first failure, got %+v", t0AfterFail)
 	}
 
-	// Pause goal and test exhausted retry -> StopOnFailure pauses active goal.
-	_, _ = eng.StartGoal(ws.ID, goal.ID)
+	// Test exhausted retry -> StopOnFailure pauses active goal.
+	if _, err := eng.StartGoal(ws.ID, goal.ID); err != nil {
+		t.Fatalf("StartGoal: %v", err)
+	}
 	retryOne := 1
 	fakeRun := "pipe-exhausted"
 	inProg := tasks.StatusInProgress
-	_, _ = taskStore.Update(ws.ID, createdTasks[0].ID, tasks.TaskPatch{
+	if _, err := taskStore.Update(ws.ID, createdTasks[0].ID, tasks.TaskPatch{
 		Status:         &inProg,
 		PipelineRunID:  &fakeRun,
 		AutoRetryCount: &retryOne,
-	})
+	}); err != nil {
+		t.Fatalf("taskStore.Update: %v", err)
+	}
 	eng.OnPipelineUpdate(&pipeline.PipelineRun{
 		ID:          fakeRun,
 		WorkspaceID: ws.ID,
@@ -378,9 +378,6 @@ func TestEngineTickLifecycleAndAutoRetry(t *testing.T) {
 	if gAfterExhaust.Status != GoalPaused {
 		t.Fatalf("expected goal to be paused on StopOnFailure after exhausted retries, got %s", gAfterExhaust.Status)
 	}
-
-	// Stop background ticker so synchronous completion check is deterministic.
-	eng.Stop()
 
 	// Mark both tasks done, re-activate goal, tick -> goal transitions to completed and emits handoff event.
 	done := tasks.StatusDone

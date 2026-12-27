@@ -1,0 +1,23 @@
+:host {
+  display: block;
+}
+
+.k8s-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.k8s-log-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding-bottom: var(--space-1);
+}
+
+.z-cluster.k8s-logs-heading {
+  margin-bottom: var(--space-1);
+}

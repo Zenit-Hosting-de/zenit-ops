@@ -1,0 +1,320 @@
+<div class="forge-tab-body">
+  @if (lastTestResult(); as test) {
+    <z-alert
+      [status]="test.ok ? 'success' : 'danger'"
+      [attr.role]="test.ok ? 'status' : 'alert'"
+      [title]="
+        test.ok
+          ? 'Verbindung erfolgreich (' + providerLabel(test.provider) + ' · ' + test.baseUrl + ')'
+          : 'Verbindung fehlgeschlagen (' + test.baseUrl + ')'
+      "
+    >
+      @if (test.ok) {
+        Benutzer:
+        <strong>{{ test.username || test.displayName || 'Anonym' }}</strong>
+        @if (test.displayName && test.username && test.displayName !== test.username) {
+          ({{ test.displayName }})
+        }
+        @if (test.version) {
+          · Version: <span class="z-mono">{{ test.version }}</span>
+        }
+        · Latenz: <span class="z-mono">{{ test.latencyMs }}&nbsp;ms</span>
+        @if (test.authSource) {
+          · Auth-Quelle: <span class="z-mono">{{ authSourceLabel(test.authSource) }}</span>
+        }
+      } @else {
+        {{ test.error || 'Instanz nicht erreichbar oder Token ungültig.' }}
+        · Latenz: <span class="z-mono">{{ test.latencyMs }}&nbsp;ms</span>
+        @if (test.authSource) {
+          · Auth-Quelle: <span class="z-mono">{{ authSourceLabel(test.authSource) }}</span>
+        }
+      }
+      <button
+        zAlertAction
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        (click)="dismissTestResult.emit()"
+      >
+        Schließen
+      </button>
+    </z-alert>
+  }
+
+  <z-panel
+    [title]="
+      editingInstanceId()
+        ? 'Forge-Instanz bearbeiten'
+        : 'Neue GitHub- oder GitLab-Instanz hinzufügen'
+    "
+  >
+    <form class="z-stack" (ngSubmit)="saveInstance.emit()">
+      <div class="ops-form-row">
+        <z-field label="Provider" for="forge-provider">
+          <z-select>
+            <select
+              id="forge-provider"
+              name="provider"
+              [ngModel]="instanceForm().provider"
+              (ngModelChange)="providerChange.emit($event)"
+            >
+              <option value="github">GitHub / GitHub Enterprise</option>
+              <option value="gitlab">GitLab / Self-Hosted Custom</option>
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Name" for="forge-name">
+          <input
+            zInput
+            id="forge-name"
+            name="name"
+            [ngModel]="instanceForm().name"
+            (ngModelChange)="patchForm({ name: $event })"
+            placeholder="z. B. Zenit GitLab oder GitHub Personal"
+          />
+        </z-field>
+
+        <z-field label="Base URL" for="forge-base-url">
+          <input
+            zInput
+            id="forge-base-url"
+            name="baseUrl"
+            [mono]="true"
+            [ngModel]="instanceForm().baseUrl"
+            (ngModelChange)="patchForm({ baseUrl: $event })"
+            [placeholder]="
+              instanceForm().provider === 'gitlab'
+                ? 'https://git.example.com'
+                : 'https://github.com oder https://github.company.local'
+            "
+          />
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field
+          label="API Base URL (optional)"
+          for="forge-api-url"
+          hint="Leer lassen für automatische Ableitung (/api/v3 für GHE, /api/v4 für GitLab)."
+        >
+          <input
+            zInput
+            id="forge-api-url"
+            name="apiBaseUrl"
+            [mono]="true"
+            [ngModel]="instanceForm().apiBaseUrl"
+            (ngModelChange)="patchForm({ apiBaseUrl: $event })"
+            [placeholder]="
+              instanceForm().provider === 'gitlab'
+                ? 'Automatisch: <baseUrl>/api/v4'
+                : 'Automatisch: https://api.github.com oder <baseUrl>/api/v3'
+            "
+          />
+        </z-field>
+
+        <z-field
+          label="Personal Access Token"
+          for="forge-token"
+          [hint]="
+            editingInstanceId()
+              ? 'Leer lassen beim Bearbeiten, um bestehenden Token zu behalten.'
+              : 'Wird lokal mit 0600 gespeichert (GitHub PAT oder GitLab api-Token).'
+          "
+        >
+          <input
+            zInput
+            id="forge-token"
+            name="token"
+            type="password"
+            autocomplete="new-password"
+            [mono]="true"
+            [ngModel]="instanceForm().token"
+            (ngModelChange)="patchForm({ token: $event })"
+            placeholder="ghp_... oder glpat-..."
+          />
+        </z-field>
+
+        <z-field
+          label="Standard-Namespace / Org / Gruppe (optional)"
+          for="forge-namespace"
+        >
+          <input
+            zInput
+            id="forge-namespace"
+            name="defaultNamespace"
+            [mono]="true"
+            [ngModel]="instanceForm().defaultNamespace"
+            (ngModelChange)="patchForm({ defaultNamespace: $event })"
+            placeholder="z. B. my-org oder team/backend"
+          />
+        </z-field>
+      </div>
+
+      <div class="forge-toggle-row">
+        <div class="forge-toggle-item">
+          <z-toggle
+            [checked]="instanceForm().insecureSkipVerify"
+            (checkedChange)="patchForm({ insecureSkipVerify: $event })"
+            ariaLabel="Self-Signed TLS erlauben"
+          />
+          <span class="body-sm">Self-Signed TLS erlauben</span>
+        </div>
+
+        <div class="forge-toggle-item">
+          <z-toggle
+            [checked]="instanceForm().isDefault"
+            (checkedChange)="patchForm({ isDefault: $event })"
+            ariaLabel="Standard-Instanz für diesen Provider"
+          />
+          <span class="body-sm">Standard-Instanz für diesen Provider</span>
+        </div>
+      </div>
+
+      <div class="z-cluster">
+        <button zBtn="primary" size="sm" type="submit" [loading]="savingInstance()">
+          <z-icon [name]="editingInstanceId() ? 'save' : 'add'" size="sm" />
+          {{ editingInstanceId() ? 'Änderungen speichern' : 'Instanz hinzufügen' }}
+        </button>
+        @if (editingInstanceId()) {
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="cancelEdit.emit()"
+          >
+            Bearbeitung abbrechen
+          </button>
+        }
+      </div>
+    </form>
+  </z-panel>
+
+  <z-panel title="Konfigurierte Forge-Instanzen">
+    <div class="z-cluster" zPanelActions>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loadingInstances()"
+        (click)="reloadInstances.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Neu laden
+      </button>
+    </div>
+
+    @if (instances().length === 0 && !loadingInstances()) {
+      <z-empty-state title="Noch keine Forge-Instanzen konfiguriert">
+        Lege oben eine GitHub.com-, GitHub-Enterprise-, GitLab.com- oder Self-Hosted-GitLab-Instanz an.
+      </z-empty-state>
+    } @else {
+      <z-table-container ariaLabel="Konfigurierte Forge-Instanzen">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Provider</th>
+              <th>Base URL</th>
+              <th>Token</th>
+              <th>Benutzer</th>
+              <th>Aktionen</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (inst of instances(); track inst.id) {
+              <tr>
+                <td>
+                  <div class="forge-cell-stack">
+                    <div class="z-cluster">
+                      <span class="title-sm">{{ inst.name }}</span>
+                      @if (inst.isDefault) {
+                        <z-badge status="info">Standard</z-badge>
+                      }
+                      @if (inst.insecureSkipVerify) {
+                        <z-badge status="warning">Self-Signed TLS</z-badge>
+                      }
+                    </div>
+                    @if (inst.defaultNamespace) {
+                      <span class="caption z-mono z-muted">
+                        Namespace: {{ inst.defaultNamespace }}
+                      </span>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <z-badge [status]="providerBadgeStatus(inst.provider)">
+                    {{ providerLabel(inst.provider) }}
+                  </z-badge>
+                </td>
+                <td>
+                  <div class="forge-cell-stack">
+                    <span class="mono-sm">{{ inst.baseUrl }}</span>
+                    @if (inst.apiBaseUrl) {
+                      <span class="caption z-mono z-muted">API: {{ inst.apiBaseUrl }}</span>
+                    }
+                  </div>
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    @if (inst.hasToken) {
+                      <z-badge status="success" [dot]="true">PAT aktiv</z-badge>
+                      @if (inst.tokenHint) {
+                        <span class="mono-sm z-muted">{{ inst.tokenHint }}</span>
+                      }
+                    } @else {
+                      <z-badge status="neutral">Kein PAT</z-badge>
+                    }
+                  </div>
+                </td>
+                <td class="mono-sm">{{ inst.username || '—' }}</td>
+                <td>
+                  <div class="z-cluster">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="testingInstanceId() === inst.id"
+                      (click)="testInstance.emit(inst)"
+                    >
+                      <z-icon name="wifi_tethering" size="sm" />
+                      Verbindung testen
+                    </button>
+                    <button
+                      zBtn="ghost"
+                      size="sm"
+                      type="button"
+                      (click)="editInstance.emit(inst)"
+                    >
+                      <z-icon name="edit" size="sm" />
+                      Bearbeiten
+                    </button>
+                    <button
+                      zBtn="danger"
+                      size="sm"
+                      type="button"
+                      [loading]="deletingInstanceId() === inst.id"
+                      (click)="deleteInstance.emit(inst)"
+                    >
+                      <z-icon name="delete" size="sm" />
+                      Löschen
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+  </z-panel>
+
+  <app-git-forge-repos-detected
+    [workspaceId]="workspaceId()"
+    [detectedRepos]="detectedRepos()"
+    [detectingWorkspace]="detectingWorkspace()"
+    [activeDetected]="activeDetected()"
+    (redetect)="redetectWorkspace.emit($event)"
+    (selectLayer)="selectLayer.emit($event)"
+  />
+</div>

@@ -1,0 +1,14 @@
+.wt-stack-xs {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.wt-files-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.wt-no-margin {
+  margin: 0;
+}

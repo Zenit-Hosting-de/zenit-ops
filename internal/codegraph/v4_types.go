@@ -97,15 +97,15 @@ type CallChainPath struct {
 
 // CallChainReport returns up to N distinct shortest/alternative call chains between two targets.
 type CallChainReport struct {
-	From       string          `json:"from"`
-	To         string          `json:"to"`
-	FromNode   *GraphNode      `json:"fromNode,omitempty"`
-	ToNode     *GraphNode      `json:"toNode,omitempty"`
-	Found      bool            `json:"found"`
-	PathCount  int             `json:"pathCount"`
-	Paths      []CallChainPath `json:"paths"`
-	Mermaid    string          `json:"mermaid,omitempty"`
-	Summary    string          `json:"summary"`
+	From      string          `json:"from"`
+	To        string          `json:"to"`
+	FromNode  *GraphNode      `json:"fromNode,omitempty"`
+	ToNode    *GraphNode      `json:"toNode,omitempty"`
+	Found     bool            `json:"found"`
+	PathCount int             `json:"pathCount"`
+	Paths     []CallChainPath `json:"paths"`
+	Mermaid   string          `json:"mermaid,omitempty"`
+	Summary   string          `json:"summary"`
 }
 
 // BackgroundAlert represents a proactive architectural warning discovered continuously in the background.

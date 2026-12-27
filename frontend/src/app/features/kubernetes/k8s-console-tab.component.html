@@ -1,0 +1,162 @@
+<div class="z-stack k8s-console-stack">
+  <div class="k8s-guardrail-grid">
+    <z-field
+      label="Test-Namespace (für Smoke-Presets &amp; + Namespace erstellen)"
+      for="k8s-test-ns"
+    >
+      <input
+        zInput
+        id="k8s-test-ns"
+        type="text"
+        [mono]="true"
+        placeholder="z. B. sandbox oder dev-test"
+        [ngModel]="testNamespace()"
+        (ngModelChange)="testNamespaceChange.emit($event)"
+      />
+    </z-field>
+    <z-field
+      label="Geschützte Namespaces (kommagetrennt, für Guardrails)"
+      for="k8s-protected-ns"
+      hint="Frei erweiterbar, z. B. um prod, postgres."
+    >
+      <input
+        zInput
+        id="k8s-protected-ns"
+        type="text"
+        [mono]="true"
+        placeholder="kube-system, kube-public, kube-node-lease, default, ingress-nginx, cert-manager"
+        [ngModel]="protectedNamespacesText()"
+        (ngModelChange)="protectedNamespacesTextChange.emit($event)"
+      />
+    </z-field>
+  </div>
+
+  <div class="z-cluster">
+    <span class="caption z-muted">Schnellbefehle zum Testen:</span>
+    <button zBtn="ghost" size="sm" type="button" (click)="runPreset.emit('get nodes -o wide')">
+      get nodes
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('get pods -n ' + effectiveTestNamespace() + ' -o wide')"
+    >
+      get pods ({{ effectiveTestNamespace() }})
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('get all -n ' + effectiveTestNamespace())"
+    >
+      get all ({{ effectiveTestNamespace() }})
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('get events -n ' + effectiveTestNamespace() + ' --sort-by=.lastTimestamp')"
+    >
+      events ({{ effectiveTestNamespace() }})
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('run test-nginx --image=nginx:alpine --port=80 -n ' + configuredTestNamespace())"
+    >
+      Test-Pod starten (nginx)
+    </button>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('create deployment smoke-test --image=nginx:alpine --replicas=2 -n ' + configuredTestNamespace())"
+    >
+      Test-Deployment (2×)
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('rollout status deployment/smoke-test -n ' + configuredTestNamespace() + ' --timeout=15s')"
+    >
+      Rollout-Status
+    </button>
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      (click)="runPreset.emit('delete deployment,service,pod --all -n ' + configuredTestNamespace())"
+    >
+      Test-NS aufräumen
+    </button>
+  </div>
+
+  <div class="k8s-console-bar">
+    <label class="z-mono caption z-muted" for="k8s-console-cmd">kubectl</label>
+    <input
+      zInput
+      id="k8s-console-cmd"
+      class="k8s-console-input"
+      type="text"
+      [placeholder]="'z. B. get pods -n ' + configuredTestNamespace() + ' -o wide'"
+      [ngModel]="consoleCommand()"
+      (ngModelChange)="consoleCommandChange.emit($event)"
+      (keydown.enter)="runCommand.emit()"
+    />
+    <button
+      zBtn="primary"
+      size="sm"
+      type="button"
+      [loading]="runningConsole()"
+      [disabled]="!consoleCommand().trim()"
+      (click)="runCommand.emit()"
+    >
+      Ausführen
+    </button>
+  </div>
+
+  <p class="caption z-muted k8s-console-note">
+    Sicherheits-Guardrails aktiv: Secrets sowie mutierende Befehle auf geschützte Namespaces (<code>{{ protectedNamespacesList().join(', ') || 'kube-system, default' }}</code>) sind blockiert. Test-Namespace: <code>{{ configuredTestNamespace() }}</code>.
+  </p>
+
+  @if (consoleResult(); as res) {
+    <div class="z-stack k8s-console-result">
+      <div
+        class="z-cluster"
+        [attr.role]="res.error ? null : 'status'"
+        [attr.aria-live]="res.error ? null : 'polite'"
+      >
+        <z-badge [status]="res.ok ? 'success' : 'danger'" [dot]="true">
+          {{ res.ok ? 'OK' : 'Fehler' }}
+        </z-badge>
+        <z-badge status="info">
+          {{ res.transport === 'ssh' ? ('SSH: ' + (res.sshHostName || res.sshHostId)) : 'Lokal' }}
+        </z-badge>
+        <span class="caption z-mono z-muted">{{ res.durationMs }} ms</span>
+        <span class="caption z-mono z-subtle">kubectl {{ (res.args ?? []).join(' ') }}</span>
+      </div>
+      @if (res.error) {
+        <z-alert status="danger" role="alert" title="kubectl Fehler">
+          {{ res.error }}
+        </z-alert>
+      }
+      @if (res.output) {
+        <pre class="ops-code-box mono-sm">{{ res.output }}</pre>
+      }
+    </div>
+  }
+
+  @if (consoleHistory().length > 0) {
+    <div class="z-cluster">
+      <span class="caption z-muted">Verlauf:</span>
+      @for (cmd of consoleHistory(); track cmd) {
+        <button zBtn="ghost" size="sm" type="button" (click)="runPreset.emit(cmd)">
+          <span class="z-mono">{{ cmd }}</span>
+        </button>
+      }
+    </div>
+  }
+</div>

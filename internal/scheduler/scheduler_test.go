@@ -990,11 +990,11 @@ func TestCronScheduleAndStartupMissedRunCoalesce(t *testing.T) {
 }
 
 type mockScheduledProvider struct {
-	mu       sync.Mutex
-	id       string
-	lastReq  providers.RunRequest
-	output   string
-	runErr   error
+	mu      sync.Mutex
+	id      string
+	lastReq providers.RunRequest
+	output  string
+	runErr  error
 }
 
 func (m *mockScheduledProvider) ID() string     { return m.id }

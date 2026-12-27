@@ -92,22 +92,22 @@ _helper:
 		source  string
 		command string
 	}{
-		"core:go:test":             {source: "go", command: "go test -race ./..."},
-		"core:go:vet":              {source: "go", command: "go vet ./..."},
-		"core:go:build":            {source: "go", command: "go build ./..."},
-		"core:npm:frontend:dev":    {source: "npm", command: "npm run dev"},
-		"core:npm:frontend:build":  {source: "npm", command: "npm run build"},
-		"core:npm:frontend:test":   {source: "npm", command: "npm run test"},
-		"core:npm:frontend:lint":   {source: "npm", command: "npm run lint"},
-		"core:make:build":          {source: "make", command: "make build"},
-		"core:make:test-unit":      {source: "make", command: "make test-unit"},
-		"core:cargo:test":          {source: "cargo", command: "cargo test"},
-		"core:cargo:check":         {source: "cargo", command: "cargo check"},
-		"core:python:pytest":       {source: "python", command: "pytest"},
-		"core:docker:ps":           {source: "docker", command: "docker compose ps"},
-		"web:hook:post-hook":       {source: "hook", command: "echo hook-ok"},
-		"web:npm:start":            {source: "npm", command: "npm run start"},
-		"web:docker:ps":            {source: "docker", command: "docker compose ps"},
+		"core:go:test":            {source: "go", command: "go test -race ./..."},
+		"core:go:vet":             {source: "go", command: "go vet ./..."},
+		"core:go:build":           {source: "go", command: "go build ./..."},
+		"core:npm:frontend:dev":   {source: "npm", command: "npm run dev"},
+		"core:npm:frontend:build": {source: "npm", command: "npm run build"},
+		"core:npm:frontend:test":  {source: "npm", command: "npm run test"},
+		"core:npm:frontend:lint":  {source: "npm", command: "npm run lint"},
+		"core:make:build":         {source: "make", command: "make build"},
+		"core:make:test-unit":     {source: "make", command: "make test-unit"},
+		"core:cargo:test":         {source: "cargo", command: "cargo test"},
+		"core:cargo:check":        {source: "cargo", command: "cargo check"},
+		"core:python:pytest":      {source: "python", command: "pytest"},
+		"core:docker:ps":          {source: "docker", command: "docker compose ps"},
+		"web:hook:post-hook":      {source: "hook", command: "echo hook-ok"},
+		"web:npm:start":           {source: "npm", command: "npm run start"},
+		"web:docker:ps":           {source: "docker", command: "docker compose ps"},
 	}
 
 	for id, want := range expected {
@@ -385,13 +385,13 @@ func TestDiscoverWorkspace_PackageManagersPythonToolsAndNestedWithoutGoMod(t *te
 	}
 
 	wantCmds := map[string]string{
-		"mono:npm:frontend:build":   "pnpm run build",
-		"mono:npm:web:test":         "yarn run test",
-		"mono:npm:apps/mobile:dev":  "bun run dev",
-		"py-uv:python:pytest":       "uv run pytest",
-		"py-uv:python:ruff":         "uv run ruff check .",
-		"py-poetry:python:pytest":   "poetry run pytest",
-		"py-poetry:python:ruff":     "poetry run ruff check .",
+		"mono:npm:frontend:build":  "pnpm run build",
+		"mono:npm:web:test":        "yarn run test",
+		"mono:npm:apps/mobile:dev": "bun run dev",
+		"py-uv:python:pytest":      "uv run pytest",
+		"py-uv:python:ruff":        "uv run ruff check .",
+		"py-poetry:python:pytest":  "poetry run pytest",
+		"py-poetry:python:ruff":    "poetry run ruff check .",
 	}
 	if runtime.GOOS != "windows" {
 		wantCmds["py-venv:python:pytest"] = ".venv/bin/pytest"

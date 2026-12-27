@@ -119,16 +119,6 @@ const ROUTE_ICONS: Readonly<Record<string, string>> = {
     NotificationDrawerComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  styles: `
-    .ops-attention-bar--info {
-      background: var(--info-subtle);
-      border-left-color: var(--info);
-    }
-
-    .ops-attention-bar--info .ops-attention-bar__icon {
-      color: var(--info);
-    }
-  `,
   templateUrl: './app.html',
 })
 export class App implements OnInit, OnDestroy {

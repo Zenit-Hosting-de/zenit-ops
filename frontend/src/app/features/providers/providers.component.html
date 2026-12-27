@@ -1,0 +1,284 @@
+<z-page-header
+  title="Provider, System-Doctor &amp; Setup"
+  sub="System-Diagnose, Design- &amp; Theme-Studio, Hintergrund-Daemon, Self-Updates, LAN-Pairing und lokale AI-CLIs"
+>
+  <button zBtn="primary" size="sm" [loading]="scanning()" (click)="rescan()">
+    <z-icon name="refresh" size="sm" />
+    PATH neu scannen
+  </button>
+</z-page-header>
+
+<!-- Interactive System Doctor Diagnostics Panel -->
+<app-providers-doctor-panel
+  [doctorReport]="doctorReport()"
+  [loadingDoctor]="loadingDoctor()"
+  [doctorError]="doctorError()"
+  [copiedCliId]="copiedCliId()"
+  [cliSnippets]="cliSnippets"
+  (refreshDoctor)="runSystemDoctor(true)"
+  (copySnippet)="copyCliSnippet($event)"
+/>
+
+<!-- Built-in Design & Theme Studio Panel (ZTheme) -->
+<app-providers-theme-panel
+  [scheme]="theme.scheme()"
+  [resolvedScheme]="theme.resolvedScheme()"
+  [accent]="theme.accent()"
+  [schemeOptions]="schemeOptions"
+  [accentOptions]="accentOptions"
+  (schemeChange)="selectScheme($event)"
+  (accentChange)="selectAccent($event)"
+  (resetRequested)="resetTheme()"
+/>
+
+<!-- Dedicated Antigravity Orchestrator Control Panel -->
+<z-panel title="Antigravity Orchestrator (Gemini 4 Neon + Hydrogen)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button zBtn="secondary" size="sm" [loading]="scanning()" (click)="rescan()">
+      <z-icon name="refresh" size="sm" />
+      Modelle neu scannen
+    </button>
+    @if (antigravityProvider(); as agy) {
+      @if (state.activeProvider() === 'antigravity') {
+        <z-badge status="success" [dot]="true">Standard-Provider aktiv</z-badge>
+      } @else if (agy.found) {
+        <button
+          zBtn="primary"
+          size="sm"
+          [loading]="switchingDefault()"
+          (click)="setAntigravityDefault()"
+        >
+          <z-icon name="bolt" size="sm" />
+          Antigravity als Standard setzen
+        </button>
+      } @else {
+        <z-badge status="neutral" [dot]="true">agy nicht installiert</z-badge>
+      }
+    }
+  </div>
+
+  <div class="z-stack">
+    @if (antigravityProvider(); as agy) {
+      <div class="z-cluster">
+        <z-badge [status]="agy.found ? 'success' : 'neutral'" [dot]="true">
+          {{ agy.found ? 'CLI bereit (agy)' : 'CLI nicht im PATH gefunden' }}
+        </z-badge>
+        @if (agy.version) {
+          <z-badge status="neutral">{{ agy.version }}</z-badge>
+        }
+        @if (agy.models && agy.models.length > 0) {
+          <z-badge status="info">{{ agy.models.length }} Modelle verfügbar</z-badge>
+        }
+        @if (antigravityLiveModelCount() > 0) {
+          <z-badge status="success" [dot]="true">
+            {{ antigravityLiveModelCount() }} via agy models Live erkannt
+          </z-badge>
+        }
+      </div>
+    }
+
+    <p class="body-sm z-muted ops-text-reset">
+      Zenit Ops steuert lokale Antigravity-Sessions non-interaktiv über
+      <span class="z-mono">agy -p</span> und liest verfügbare Modell-Slugs automatisch per Live-Discovery
+      (<span class="z-mono">agy models</span>) aus. Im Multi-Agent-Workflow greift das automatische
+      <strong>Neon + Hydrogen Rollen-Routing</strong>:
+    </p>
+
+    <div class="ops-agy-routing-grid">
+      <div class="ops-agy-tier-box">
+        <div class="z-cluster">
+          <z-badge status="info">Planner</z-badge>
+          <span class="title-sm">Gemini 4 Neon</span>
+        </div>
+        <div class="caption z-mono z-subtle">gemini-4-neon</div>
+        <p class="caption z-muted ops-text-reset">
+          Für Architektur, Backend-APIs, <span class="z-mono">CONTRACTS.md</span> und
+          <span class="z-mono">zenit-ui</span> Design-System-Komponenten.
+        </p>
+      </div>
+
+      <div class="ops-agy-tier-box">
+        <div class="z-cluster">
+          <z-badge status="success">Fast · 4x Quota</z-badge>
+          <span class="title-sm">Gemini 4 Hydrogen</span>
+        </div>
+        <div class="caption z-mono z-subtle">gemini-4-hydrogen</div>
+        <p class="caption z-muted ops-text-reset">
+          ~4× günstiger im Quota — ideal für parallele Frontend-, Daemon- und Worker-Agenten.
+        </p>
+      </div>
+
+      <div class="ops-agy-tier-box">
+        <div class="z-cluster">
+          <z-badge status="warning">Deep · Eskalation</z-badge>
+          <span class="title-sm">Auto-Retry-Eskalation</span>
+        </div>
+        <div class="caption z-mono z-subtle">gemini-4-neon / gemini-4-neon-xhigh</div>
+        <p class="caption z-muted ops-text-reset">
+          Bei fehlgeschlagenen Hooks oder Retries eskaliert Hydrogen automatisch auf Neon
+          (und Neon bei Bedarf auf <span class="z-mono">xhigh</span>).
+        </p>
+      </div>
+    </div>
+  </div>
+</z-panel>
+
+<!-- Native MCP-Server Integration -->
+<app-providers-mcp-panel
+  [mcpInfo]="mcpInfo()"
+  [loadingMcp]="loadingMcp()"
+  [selectedMcpClient]="selectedMcpClient()"
+  [copiedMcpSnippet]="copiedMcpSnippet()"
+  [mcpClients]="mcpClients"
+  (refreshMcp)="loadMcpInfo()"
+  (clientSelected)="selectMcpClient($event)"
+  (copySnippet)="copyMcpSnippet()"
+/>
+
+<!-- Discovered CLI Providers & Models -->
+<app-providers-agents-panel
+  [providers]="state.providers()"
+  [activeProvider]="state.activeProvider()"
+  [scanning]="scanning()"
+  (rescanRequested)="rescan()"
+  (providerSelected)="selectDefaultProvider($event)"
+/>
+
+<!-- Background Daemon & Autostart -->
+<app-providers-daemon-panel
+  [daemonStatus]="daemonStatus()"
+  [togglingAutostart]="togglingAutostart()"
+  [daemonLogsOpen]="daemonLogsOpen()"
+  [daemonLogs]="daemonLogs()"
+  [daemonLogsLineCount]="daemonLogsLineCount()"
+  [daemonLogsPath]="daemonLogsPath()"
+  [daemonLogsLoaded]="daemonLogsLoaded()"
+  [loadingDaemonLogs]="loadingDaemonLogs()"
+  [daemonLogsError]="daemonLogsError()"
+  (refreshDaemon)="loadDaemon()"
+  (toggleAutostart)="toggleAutostart($event)"
+  (logsToggle)="onDaemonLogsToggle($event)"
+  (refreshLogs)="loadDaemonLogs()"
+/>
+
+<!-- Updates & Releases -->
+<z-panel title="Updates &amp; Versionen (GitHub Releases)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="checkingUpdate()"
+      (click)="checkUpdates()"
+    >
+      <z-icon name="sync" size="sm" />
+      Auf Updates prüfen
+    </button>
+    @if (!updateApplied() && state.updateStatus()?.updateAvailable) {
+      <button
+        zBtn="primary"
+        size="sm"
+        type="button"
+        [loading]="applyingUpdate()"
+        (click)="installUpdate()"
+      >
+        <z-icon name="system_update_alt" size="sm" />
+        Update v{{ state.updateStatus()!.latestVersion }} jetzt installieren
+      </button>
+    }
+  </div>
+
+  <div class="z-stack">
+    @if (updateApplied()) {
+      <z-alert
+        status="success"
+        role="status"
+        aria-live="polite"
+        title="Update installiert — Neustart von Zenit Ops erforderlich"
+      >
+        @if (updateApplyResult(); as res) {
+          Version <strong class="z-mono">v{{ res.installedVersion }}</strong> wurde erfolgreich installiert.
+          {{ res.message }}
+          @if (res.sha256) {
+            (SHA256: <span class="z-mono">{{ res.sha256.slice(0, 16) }}…</span>)
+          }
+        } @else {
+          Das Update wurde erfolgreich installiert. Bitte starte Zenit Ops neu, damit die neue Version aktiv wird.
+        }
+      </z-alert>
+    }
+
+    @if (state.updateStatus(); as st) {
+      <div class="z-cluster">
+        <span class="body-sm">Installiert: <strong class="z-mono">v{{ st.currentVersion }}</strong></span>
+        @if (st.latestVersion) {
+          <span class="body-sm z-muted">Neueste Version: <strong class="z-mono">v{{ st.latestVersion }}</strong></span>
+        }
+        @if (updateApplied()) {
+          <z-badge status="success" [dot]="true">Update installiert — Neustart erforderlich</z-badge>
+        } @else if (st.updateAvailable) {
+          <z-badge status="warning" [dot]="true">Update verfügbar</z-badge>
+        } @else if (!st.error) {
+          <z-badge status="success" [dot]="true">Aktuell</z-badge>
+        }
+        @if (st.releaseUrl) {
+          <a [href]="st.releaseUrl" target="_blank" rel="noopener noreferrer" class="body-sm">
+            GitHub Release öffnen
+          </a>
+        }
+      </div>
+      @if (st.error) {
+        <p class="caption z-muted ops-text-reset" role="alert">{{ st.error }}</p>
+      }
+      @if (st.releaseNotes) {
+        <pre class="ops-pipe-log mono-sm">{{ st.releaseNotes }}</pre>
+      }
+    } @else {
+      <p class="body-sm z-muted ops-text-reset">
+        Klicke auf „Auf Updates prüfen“, um GitHub Releases nach einer neueren Version zu durchsuchen. Per CLI ist dies jederzeit auch mit <span class="z-mono">zenit-ops --update</span> möglich.
+      </p>
+    }
+  </div>
+</z-panel>
+
+<div class="ops-grid-equal">
+  <z-panel title="Custom CLI-Provider konfigurieren" headingLevel="2">
+    <form class="z-stack" (ngSubmit)="saveCustom()">
+      <z-field label="Anzeigename" for="cp-label">
+        <input zInput id="cp-label" name="label" [(ngModel)]="customLabel" placeholder="Mein Lokaler Agent" />
+      </z-field>
+      <z-field label="CLI-Befehl (Binary)" for="cp-cmd">
+        <input zInput id="cp-cmd" name="command" [mono]="true" [(ngModel)]="customCommand" placeholder="z. B. aider oder my-agent" />
+      </z-field>
+      <z-field label="Non-Interactive Flags (Leerzeichen-getrennt)" for="cp-flags">
+        <input zInput id="cp-flags" name="flags" [mono]="true" [(ngModel)]="customFlags" placeholder="--yes --no-stream" />
+      </z-field>
+      <z-field [label]="promptArgsLabel" for="cp-args">
+        <input zInput id="cp-args" name="args" [mono]="true" [(ngModel)]="customArgs" [placeholder]="promptPlaceholder" />
+      </z-field>
+      <div>
+        <button zBtn="primary" type="submit" [loading]="savingCustom()">Custom-Provider speichern</button>
+      </div>
+    </form>
+  </z-panel>
+
+  <z-panel title="Netzwerk, LAN-Zugriff &amp; Persistenz" headingLevel="2">
+    <button
+      zBtn="ghost"
+      size="sm"
+      zPanelActions
+      aria-label="Aktualisieren: Netzwerk- &amp; Systeminfos"
+      (click)="state.refreshSystemInfo()"
+    >Aktualisieren</button>
+    <div class="z-stack">
+      @if (state.systemInfo()?.lanAccessToken; as lanCode) {
+        <z-alert status="info" title="Lokal ohne Code — LAN-Code für Handy &amp; Tablet">
+          Lokal (<span class="z-mono">127.0.0.1</span>) brauchst du keinen Code. Über das LAN (<span class="z-mono">{{ state.systemInfo()!.lanUrl }}</span>) lautet dein Zugangscode:
+          <strong class="z-mono">{{ lanCode }}</strong>
+          <button zBtn="secondary" size="sm" zAlertAction (click)="copyLanCode(lanCode)">Code kopieren</button>
+        </z-alert>
+      }
+      <z-spec-list [items]="systemSpecs()" />
+    </div>
+  </z-panel>
+</div>

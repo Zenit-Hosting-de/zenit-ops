@@ -1,0 +1,189 @@
+<z-panel title="CI/CD Pipelines (GitHub Actions &amp; GitLab CI)">
+  <div class="z-cluster" zPanelActions>
+    @if (detected(); as det) {
+      @if (det.fullPath) {
+        <z-badge status="neutral">
+          {{ det.provider || 'forge' }} · {{ det.fullPath }}
+        </z-badge>
+      }
+    }
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="loadingPipelines()"
+      [disabled]="!workspaceId()"
+      aria-label="CI-Pipelines aktualisieren"
+      (click)="refreshPipelines.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </div>
+
+  <div class="forge-ci-section-stack">
+    @if (pipelineError()) {
+      <z-alert status="danger" role="alert" title="CI-Pipelines konnten nicht geladen werden" icon="error">
+        {{ pipelineError() }}
+      </z-alert>
+    }
+
+    @if (!workspaceId()) {
+      <z-empty-state title="Kein Workspace ausgewählt">
+        Wähle zuerst einen Workspace aus, um GitHub Actions Workflow-Runs oder GitLab CI Pipelines anzuzeigen.
+      </z-empty-state>
+    } @else if (loadingPipelines() && pipelines().length === 0) {
+      <div class="forge-ci-skeleton-stack" role="status" aria-live="polite" aria-label="CI-Pipelines werden geladen">
+        <div class="z-cluster">
+          <z-icon name="sync" size="sm" />
+          <span class="body-sm z-muted">Lade CI/CD Pipelines und Workflow-Runs …</span>
+        </div>
+        <div class="forge-ci-skeleton-row"></div>
+        <div class="forge-ci-skeleton-row"></div>
+        <div class="forge-ci-skeleton-row"></div>
+      </div>
+    } @else if (!loadingPipelines() && pipelines().length === 0 && !pipelineError()) {
+      <z-empty-state title="Keine CI-Pipelines gefunden">
+        Für das aktuelle Repository wurden keine GitHub Actions Runs oder GitLab CI Pipelines gefunden.
+        <button zEmptyAction zBtn="secondary" type="button" (click)="refreshPipelines.emit()">
+          Erneut prüfen
+        </button>
+      </z-empty-state>
+    } @else if (pipelines().length > 0) {
+      <z-table-container ariaLabel="CI/CD Pipelines">
+        <table zTable>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Workflow / Pipeline &amp; Jobs</th>
+              <th>Branch / Ref</th>
+              <th>Status</th>
+              <th>Erstellt</th>
+              <th>Aktionen</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (p of pipelines(); track p.id) {
+              <tr>
+                <td class="mono-sm">
+                  <div>{{ p.id }}</div>
+                  @if (p.sha) {
+                    <div class="caption z-muted">{{ shortSha(p.sha) }}</div>
+                  }
+                </td>
+                <td>
+                  <div class="z-cluster">
+                    <span class="title-sm">{{ p.name || 'CI Pipeline' }}</span>
+                    <z-badge status="neutral">{{ p.provider }}</z-badge>
+                  </div>
+                  @if (p.jobs && p.jobs.length > 0) {
+                    <div class="forge-ci-jobs-wrap" role="group" aria-label="Pipeline Jobs">
+                      @for (job of p.jobs; track job.id) {
+                        @let jobLabel = job.stage ? job.stage + ' / ' + job.name : job.name;
+                        <button
+                          type="button"
+                          class="forge-ci-job-btn"
+                          [class.forge-ci-job-btn--active]="selectedJobId() === job.id"
+                          [attr.aria-pressed]="selectedJobId() === job.id"
+                          [attr.aria-label]="'Job-Log anzeigen: ' + job.name + (job.stage ? ' (' + job.stage + ')' : '')"
+                          [disabled]="loadingJobLogId() !== '' && loadingJobLogId() !== job.id"
+                          [title]="'Job-Log anzeigen: ' + job.name + (job.stage ? ' (' + job.stage + ')' : '')"
+                          (click)="openJobLog.emit({ pipeline: p, job })"
+                        >
+                          <z-badge
+                            [status]="pipelineBadgeStatus(job.status, job.conclusion)"
+                            [dot]="isRunningStatus(job.status)"
+                          >
+                            {{ jobLabel }}
+                          </z-badge>
+                          <z-icon name="terminal" size="sm" />
+                        </button>
+                      }
+                    </div>
+                  }
+                </td>
+                <td>
+                  <span class="mono-sm">{{ p.ref || '—' }}</span>
+                </td>
+                <td>
+                  <z-badge
+                    [status]="pipelineBadgeStatus(p.status, p.conclusion)"
+                    [dot]="isRunningStatus(p.status)"
+                  >
+                    {{ formatPipelineStatus(p.status, p.conclusion) }}
+                  </z-badge>
+                </td>
+                <td class="mono-sm z-muted">{{ formatDate(p.createdAt) }}</td>
+                <td>
+                  <div class="forge-ci-actions-cell">
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="loadingLogId() === p.id"
+                      [attr.aria-label]="'Logs für Pipeline ' + p.id"
+                      (click)="openPipelineLogs.emit(p)"
+                    >
+                      <z-icon name="article" size="sm" />
+                      Logs
+                    </button>
+                    @if (isCancelableStatus(p.status)) {
+                      <button
+                        zBtn="danger"
+                        size="sm"
+                        type="button"
+                        [loading]="cancelingId() === p.id"
+                        [attr.aria-label]="'Abbrechen: Pipeline ' + p.id"
+                        (click)="cancelPipeline.emit(p)"
+                      >
+                        <z-icon name="cancel" size="sm" />
+                        Abbrechen
+                      </button>
+                    }
+                    <button
+                      zBtn="secondary"
+                      size="sm"
+                      type="button"
+                      [loading]="retryingId() === p.id"
+                      [attr.aria-label]="'Retry für Pipeline ' + p.id"
+                      (click)="retryPipeline.emit(p)"
+                    >
+                      <z-icon name="replay" size="sm" />
+                      Retry
+                    </button>
+                    <button
+                      zBtn="primary"
+                      size="sm"
+                      type="button"
+                      [loading]="debuggingId() === p.id"
+                      [attr.aria-label]="'Mit KI debuggen: Pipeline ' + p.id"
+                      (click)="debugPipeline.emit(p)"
+                    >
+                      <z-icon name="smart_toy" size="sm" />
+                      Mit KI debuggen
+                    </button>
+                    @if (p.url) {
+                      <a
+                        zBtn="ghost"
+                        size="sm"
+                        [href]="p.url"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        [attr.aria-label]="'Extern öffnen: Pipeline ' + p.id"
+                      >
+                        <z-icon name="open_in_new" size="sm" />
+                        Extern
+                      </a>
+                    }
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </z-table-container>
+    }
+
+    <ng-content />
+  </div>
+</z-panel>

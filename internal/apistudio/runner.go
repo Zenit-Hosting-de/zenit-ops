@@ -142,6 +142,15 @@ func applyAuthToHeaders(h http.Header, auth *APIAuthConfig) {
 	}
 }
 
+func stripRequestSensitiveHeaders(h http.Header, customAuthHeader string) {
+	customLower := strings.ToLower(strings.TrimSpace(customAuthHeader))
+	for k := range h {
+		if isSensitiveHeader(k) || (customLower != "" && strings.ToLower(k) == customLower) {
+			delete(h, k)
+		}
+	}
+}
+
 // ExportCURL formats an ExecuteRequest as a copy-pastable POSIX cURL command.
 func ExportCURL(req ExecuteRequest) string {
 	method, finalURL, body, headers, auth := resolveExecuteRequest(req)
@@ -335,6 +344,10 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 		defer tr.CloseIdleConnections()
 	}
 
+	var customAuthHeader string
+	if interpAuth != nil && interpAuth.Type == "api_key" && interpAuth.Value != "" {
+		customAuthHeader = strings.TrimSpace(interpAuth.HeaderName)
+	}
 	followRedirects := req.FollowRedirects == nil || *req.FollowRedirects
 	baseCheckRedirect := client.CheckRedirect
 	client.CheckRedirect = func(nextReq *http.Request, via []*http.Request) error {
@@ -348,6 +361,13 @@ func Execute(ctx context.Context, req ExecuteRequest, localOnly bool) ExecuteRes
 		}
 		if localOnly && !isLoopbackHost(nextReq.URL.Hostname()) {
 			return fmt.Errorf("redirect blocked: host %q blocked by localOnly SSRF policy (only 127.0.0.1, localhost, and ::1 are allowed)", nextReq.URL.Hostname())
+		}
+		if len(via) > 0 {
+			prevURL := via[len(via)-1].URL
+			origURL := via[0].URL
+			if netguard.IsCrossHostOrDowngrade(prevURL, nextReq.URL) || netguard.IsCrossHostOrDowngrade(origURL, nextReq.URL) {
+				stripRequestSensitiveHeaders(nextReq.Header, customAuthHeader)
+			}
 		}
 		return nil
 	}

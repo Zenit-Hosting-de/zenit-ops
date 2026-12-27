@@ -1,0 +1,125 @@
+<z-page-header
+  title="SSH-Center, Key-Vault &amp; Agent-Gruppen"
+  sub="Zentrale Verwaltung für Key-only SSH-Hosts, Ed25519 Key-Vault (0600), SSH-Gruppen mit Zugriffs-Policies und WebSocket-Terminal"
+>
+  <button zBtn="secondary" size="sm" type="button" [loading]="loadingAll()" (click)="loadAll()">
+    <z-icon name="refresh" size="sm" />
+    Aktualisieren
+  </button>
+</z-page-header>
+
+<z-tab-group ariaLabel="SSH-Center Bereiche" [(value)]="activeTab">
+  <z-tab-panel value="hosts" label="Hosts &amp; Terminal">
+    <app-ssh-hosts-tab
+      [hosts]="hosts()"
+      [keys]="keys()"
+      [groups]="groups()"
+      [lockedKeys]="lockedKeys()"
+      [editingHostId]="editingHostId()"
+      [savingHost]="savingHost()"
+      [hostForm]="hostForm()"
+      [testingHostId]="testingHostId()"
+      [testingFleet]="testingFleet()"
+      [openingK8sHostId]="openingK8sHostId()"
+      [resettingHostKeyId]="resettingHostKeyId()"
+      [hostHealth]="hostHealth()"
+      [fleetSummary]="fleetSummary()"
+      [lastHostTest]="lastHostTest()"
+      [activeHost]="activeHost()"
+      [terminalSessionSeq]="terminalSessionSeq()"
+      (hostFormPatch)="patchHostForm($event)"
+      (hostGroupToggle)="toggleHostGroup($event.groupId, $event.checked)"
+      (saveHost)="saveHost()"
+      (cancelEditHost)="cancelEditHost()"
+      (dismissLastHostTest)="lastHostTest.set(null)"
+      (testAllHosts)="testAllHosts()"
+      (testHost)="testHost($event)"
+      (connectTerminal)="connectTerminal($event)"
+      (openInKubernetes)="openInKubernetes($event)"
+      (resetHostKey)="resetHostKey($event)"
+      (startEditHost)="startEditHost($event)"
+      (deleteHost)="deleteHost($event)"
+      (jumpToUnlockKey)="jumpToUnlockKey($event)"
+      (copyText)="copyToClipboard($event.text, $event.label)"
+    />
+  </z-tab-panel>
+
+  <z-tab-panel value="keys" label="SSH-Keys (Vault)">
+    <app-ssh-keys-tab
+      [keys]="keys()"
+      [hosts]="hosts()"
+      [discoveredKeys]="discoveredKeys()"
+      [genForm]="genForm()"
+      [generatingKey]="generatingKey()"
+      [lastGeneratedKey]="lastGeneratedKey()"
+      [importForm]="importForm()"
+      [importingKey]="importingKey()"
+      [discoveringKeys]="discoveringKeys()"
+      [registeringKeyPath]="registeringKeyPath()"
+      [unlockingKeyId]="unlockingKeyId()"
+      [unlockingKey]="unlockingKey()"
+      [unlockPassphrase]="unlockPassphrase()"
+      [unlockRememberPassphrase]="unlockRememberPassphrase()"
+      [assigningKeyId]="assigningKeyId()"
+      [assignHostSelection]="assignHostSelection()"
+      [assigningKey]="assigningKey()"
+      (genFormPatch)="patchGenForm($event)"
+      (generateKey)="generateKey()"
+      (dismissGeneratedKey)="lastGeneratedKey.set(null)"
+      (importFormPatch)="patchImportForm($event)"
+      (importKey)="importKey()"
+      (discoverKeys)="discoverKeys()"
+      (registerDiscoveredKey)="registerDiscoveredKey($event)"
+      (lockKey)="lockKey($event)"
+      (toggleUnlockKey)="toggleUnlockKey($event)"
+      (cancelUnlockKey)="cancelUnlockKey()"
+      (unlockPassphraseChange)="unlockPassphrase.set($event)"
+      (unlockRememberPassphraseChange)="unlockRememberPassphrase.set($event)"
+      (submitUnlockKey)="submitUnlockKey($event)"
+      (deleteSavedPassphrase)="deleteSavedPassphrase($event)"
+      (toggleAssignKey)="toggleAssignKey($event)"
+      (cancelAssignKey)="assigningKeyId.set(null)"
+      (selectAllHostsForAssign)="selectAllHostsForAssign()"
+      (assignHostToggle)="toggleAssignHost($event.hostId, $event.checked)"
+      (submitAssignKey)="submitAssignKey($event)"
+      (newHostWithKey)="newHostWithKey($event)"
+      (deleteKey)="deleteKey($event)"
+      (copyText)="copyToClipboard($event.text, $event.label)"
+    />
+  </z-tab-panel>
+
+  <z-tab-panel value="groups" label="SSH-Gruppen &amp; Agent-Zugriff">
+    <app-ssh-groups-tab
+      [groups]="groups()"
+      [keys]="keys()"
+      [hosts]="hosts()"
+      [editingGroupId]="editingGroupId()"
+      [savingGroup]="savingGroup()"
+      [groupForm]="groupForm()"
+      [groupAssignmentsMap]="groupAssignmentsMap()"
+      [selectedTestGroup]="selectedTestGroup()"
+      [testGroupId]="testGroupId()"
+      [testHostFilter]="testHostFilter()"
+      [testCommand]="testCommand()"
+      [execRunning]="execRunning()"
+      [execError]="execError()"
+      [execResults]="execResults()"
+      [selectedWorkspace]="state.selectedWorkspace()"
+      [wsSelectedGroupIds]="wsSelectedGroupIds()"
+      [savingWsGroups]="savingWsGroups()"
+      (groupFormPatch)="patchGroupForm($event)"
+      (groupHostToggle)="toggleGroupHost($event.hostId, $event.checked)"
+      (saveGroup)="saveGroup()"
+      (cancelEditGroup)="cancelEditGroup()"
+      (startEditGroup)="startEditGroup($event)"
+      (selectGroupForTester)="selectGroupForTester($event)"
+      (deleteGroup)="deleteGroup($event)"
+      (testGroupChange)="onTestGroupChange($event)"
+      (testHostFilterChange)="testHostFilter.set($event)"
+      (testCommandChange)="testCommand.set($event)"
+      (runGroupCommand)="runGroupCommand()"
+      (workspaceGroupToggle)="toggleWorkspaceGroup($event.groupId, $event.checked)"
+      (saveWorkspaceGroups)="saveWorkspaceGroups()"
+    />
+  </z-tab-panel>
+</z-tab-group>

@@ -1,0 +1,65 @@
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.goal-ticket-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-control);
+  border-radius: var(--radius-sm);
+  min-width: 0;
+}
+
+.goal-ticket-row--in_progress {
+  border-left-color: var(--accent);
+}
+
+.goal-ticket-row--done {
+  border-left-color: var(--success);
+}
+
+.goal-ticket-row--review {
+  border-left-color: var(--warning);
+}
+
+.goal-ticket-row__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.goal-ticket-row__index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+
+.goal-badge-link {
+  text-decoration: none;
+}
+
+.goal-badge-link:hover {
+  opacity: 0.9;
+}
+
+.goal-ticket-error {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
+  color: var(--danger);
+  word-break: break-word;
+}

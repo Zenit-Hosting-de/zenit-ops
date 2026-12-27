@@ -473,34 +473,34 @@ Server- & Daemon-Flags:
 	browserMgr.SetSelfListenAddr(localURL)
 
 	srv := server.New(server.Dependencies{
-		Version:     version,
-		DataDir:     dataDir,
-		Port:        *port,
-		LocalURL:    localURL,
-		LANURL:      lanURL,
-		Auth:        auth,
-		Store:       store,
-		Bus:         eventBus,
-		Registry:    registry,
-		Runner:      wsRunner,
-		Pipeline:    pipeEngine,
-		Autopilot:   autopilotEngine,
-		SelfDev:     selfdevMgr,
-		Tracker:     tracker,
-		Guardian:    guardian,
-		Releases:    relService,
+		Version:      version,
+		DataDir:      dataDir,
+		Port:         *port,
+		LocalURL:     localURL,
+		LANURL:       lanURL,
+		Auth:         auth,
+		Store:        store,
+		Bus:          eventBus,
+		Registry:     registry,
+		Runner:       wsRunner,
+		Pipeline:     pipeEngine,
+		Autopilot:    autopilotEngine,
+		SelfDev:      selfdevMgr,
+		Tracker:      tracker,
+		Guardian:     guardian,
+		Releases:     relService,
 		Kubernetes:   k8sService,
 		SSH:          sshStore,
 		Environments: envStore,
 		Memory:       memStore,
-		Tasks:       taskStore,
-		Handoff:     handoffStore,
-		Scheduler:   schedEngine,
-		Browser:     browserMgr,
-		DevStack:    devstackMgr,
-		GraphEngine: graphEngine,
-		Forge:       forgeService,
-		Updater:     selfUpdater,
+		Tasks:        taskStore,
+		Handoff:      handoffStore,
+		Scheduler:    schedEngine,
+		Browser:      browserMgr,
+		DevStack:     devstackMgr,
+		GraphEngine:  graphEngine,
+		Forge:        forgeService,
+		Updater:      selfUpdater,
 	})
 
 	httpServer := &http.Server{
@@ -756,4 +756,3 @@ func runOpenCommand(args []string, dataDir string) int {
 	fmt.Printf("Öffne Zenit Ops UI: %s (%s)\n", targetURL, mode)
 	return 0
 }
-

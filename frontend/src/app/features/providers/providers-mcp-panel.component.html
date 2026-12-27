@@ -1,0 +1,121 @@
+<z-panel title="Native MCP-Server Integration (zenit-ops mcp)" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    @if (mcpInfo(); as info) {
+      <z-badge status="info">{{ info.tools.length }} MCP-Tools</z-badge>
+    }
+    <button
+      zBtn="ghost"
+      size="sm"
+      type="button"
+      aria-label="Aktualisieren: MCP-Konfiguration"
+      [loading]="loadingMcp()"
+      (click)="refreshMcp.emit()"
+    >
+      <z-icon name="refresh" size="sm" />
+      Aktualisieren
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <p class="body-sm z-muted ops-text-reset">
+      Antigravity, Claude Code, Codex, Gemini CLI und Cursor können den Code Knowledge Graph, den
+      Langzeit-Speicher, Handoffs und das Task-Board von Zenit Ops direkt als native MCP-Tools aufrufen.
+    </p>
+
+    @if (mcpInfo(); as info) {
+      <div class="z-cluster">
+        <span class="caption z-mono z-subtle">
+          Befehl: {{ info.command }} {{ info.args.join(' ') }}
+        </span>
+        @if (info.workspacePath) {
+          <span class="caption z-mono z-muted">· {{ info.workspacePath }}</span>
+        }
+      </div>
+
+      @if (info.tools.length > 0) {
+        <div class="ops-mcp-tools-grid">
+          @for (tool of info.tools; track tool.name) {
+            <article class="ops-mcp-tool-card">
+              <div class="ops-mcp-tool-card__head">
+                <code class="mono-sm ops-mcp-tool-name">{{ tool.name }}</code>
+                <z-badge [status]="mcpCategoryStatus(tool.category)">
+                  {{ mcpCategoryLabel(tool.category) }}
+                </z-badge>
+              </div>
+              <p class="caption z-muted ops-text-reset">{{ tool.description }}</p>
+            </article>
+          }
+        </div>
+      }
+
+      <div class="ops-mcp-snippet-box">
+        <div class="ops-mcp-snippet-head">
+          <div class="z-cluster" role="tablist" aria-label="MCP-Client auswählen">
+            @for (client of mcpClients(); track client.id; let idx = $index) {
+              <button
+                [zBtn]="selectedMcpClient() === client.id ? 'primary' : 'secondary'"
+                size="sm"
+                type="button"
+                role="tab"
+                [id]="'mcp-tab-' + client.id"
+                aria-controls="mcp-snippet-panel"
+                [attr.aria-selected]="selectedMcpClient() === client.id"
+                [tabindex]="selectedMcpClient() === client.id ? 0 : -1"
+                (click)="clientSelected.emit(client.id)"
+                (keydown)="onTabKeydown($event, idx)"
+              >
+                {{ client.label }}
+              </button>
+            }
+          </div>
+
+          <button
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            [disabled]="!selectedSnippet()"
+            (click)="copySnippet.emit()"
+          >
+            <z-icon
+              [name]="copiedMcpSnippet() ? 'check_circle' : 'content_copy'"
+              size="sm"
+            />
+            {{ copiedMcpSnippet() ? 'Kopiert' : 'Konfiguration kopieren' }}
+          </button>
+        </div>
+
+        <div
+          id="mcp-snippet-panel"
+          role="tabpanel"
+          tabindex="0"
+          [attr.aria-labelledby]="'mcp-tab-' + selectedMcpClient()"
+        >
+          @if (selectedSnippet(); as snippet) {
+            <pre class="ops-code-box mono-sm">{{ snippet }}</pre>
+          } @else {
+            <p class="caption z-muted ops-text-reset">
+              Für diesen Client ist kein Konfigurations-Snippet hinterlegt.
+            </p>
+          }
+        </div>
+      </div>
+    } @else if (loadingMcp()) {
+      <div class="ops-skeleton-grid" role="status" aria-busy="true" aria-label="MCP-Konfiguration wird geladen">
+        <div class="ops-skeleton-card">
+          <z-skeleton width="45%" />
+          <z-skeleton width="90%" />
+          <z-skeleton width="70%" />
+        </div>
+        <div class="ops-skeleton-card">
+          <z-skeleton width="40%" />
+          <z-skeleton width="85%" />
+          <z-skeleton width="65%" />
+        </div>
+      </div>
+    } @else {
+      <p class="body-sm z-muted ops-text-reset">
+        MCP-Konfiguration konnte noch nicht geladen werden. Klicke oben auf „Aktualisieren“.
+      </p>
+    }
+  </div>
+</z-panel>

@@ -147,6 +147,7 @@
           [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-hydrogen' && cfg.effort === 'high' ? 'primary' : 'secondary'"
           size="sm"
           type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-hydrogen' && cfg.effort === 'high'"
           (click)="applySwarmModelPreset('antigravity', 'gemini-4-hydrogen', 'high')"
         >
           <z-icon name="bolt" size="sm" />
@@ -156,6 +157,7 @@
           [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon' && cfg.effort === 'high' ? 'primary' : 'secondary'"
           size="sm"
           type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon' && cfg.effort === 'high'"
           (click)="applySwarmModelPreset('antigravity', 'gemini-4-neon', 'high')"
         >
           gemini-4-neon · high
@@ -164,6 +166,7 @@
           [zBtn]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon-xhigh' ? 'primary' : 'secondary'"
           size="sm"
           type="button"
+          [attr.aria-pressed]="cfg.provider === 'antigravity' && cfg.model === 'gemini-4-neon-xhigh'"
           (click)="applySwarmModelPreset('antigravity', 'gemini-4-neon-xhigh', '')"
         >
           gemini-4-neon-xhigh
@@ -212,7 +215,6 @@
         <z-checkbox
           [checked]="cfg.keepWorktree"
           (checkedChange)="patchSwarmConfig({ keepWorktree: $event })"
-          ariaLabel="Worktrees nach Abschluss für Diff und Merge behalten"
         >
           Worktrees für Diff &amp; Merge behalten
         </z-checkbox>
@@ -258,6 +260,7 @@
           type="button"
           class="sa-pill"
           [class.sa-pill--active]="runFilter() === 'all'"
+          [attr.aria-pressed]="runFilter() === 'all'"
           (click)="runFilterChange.emit('all')"
         >
           Alle ({{ runs().length }})
@@ -266,6 +269,7 @@
           type="button"
           class="sa-pill"
           [class.sa-pill--active]="runFilter() === 'active'"
+          [attr.aria-pressed]="runFilter() === 'active'"
           (click)="runFilterChange.emit('active')"
         >
           Aktiv ({{ activeRunsCount() }})
@@ -274,6 +278,7 @@
           type="button"
           class="sa-pill"
           [class.sa-pill--active]="runFilter() === 'completed'"
+          [attr.aria-pressed]="runFilter() === 'completed'"
           (click)="runFilterChange.emit('completed')"
         >
           Abgeschlossen ({{ completedRunsCount() }})
@@ -282,6 +287,7 @@
           type="button"
           class="sa-pill"
           [class.sa-pill--active]="runFilter() === 'failed'"
+          [attr.aria-pressed]="runFilter() === 'failed'"
           (click)="runFilterChange.emit('failed')"
         >
           Fehlgeschlagen ({{ failedRunsCount() }})
@@ -290,6 +296,7 @@
           type="button"
           class="sa-pill"
           [class.sa-pill--active]="runFilter() === 'worktree'"
+          [attr.aria-pressed]="runFilter() === 'worktree'"
           (click)="runFilterChange.emit('worktree')"
         >
           Mit Worktree ({{ worktreeRunsCount() }})
@@ -365,13 +372,13 @@
               </div>
 
               @if (run.error) {
-                <z-alert status="danger" title="Fehler im Subagent-Lauf">
+                <z-alert status="danger" role="alert" title="Fehler im Subagent-Lauf">
                   {{ run.error }}
                 </z-alert>
               }
 
               @if (merged) {
-                <z-alert status="success" [title]="'In ' + merged.targetBranch + ' gemergt (' + merged.strategy + ')'">
+                <z-alert status="success" role="status" aria-live="polite" [title]="'In ' + merged.targetBranch + ' gemergt (' + merged.strategy + ')'">
                   {{ merged.message || ('Commit ' + (merged.commitSha || '') + ' erfolgreich übernommen.') }}
                 </z-alert>
               }
@@ -384,7 +391,7 @@
                     </p>
                   }
                   @if (expandedOutputs().has(run.id) && (run.output || run.summary)) {
-                    <pre class="sa-run-output mono-sm">{{ run.output || run.summary }}</pre>
+                    <pre [id]="'sa-run-output-' + run.id" class="sa-run-output mono-sm" tabindex="0">{{ run.output || run.summary }}</pre>
                   }
                   @if (run.output && run.output !== run.summary) {
                     <div>
@@ -392,6 +399,9 @@
                         zBtn="ghost"
                         size="sm"
                         type="button"
+                        [attr.aria-expanded]="expandedOutputs().has(run.id)"
+                        [attr.aria-controls]="expandedOutputs().has(run.id) ? 'sa-run-output-' + run.id : null"
+                        [attr.aria-label]="(expandedOutputs().has(run.id) ? 'Ausgabe einklappen' : 'Vollständigen Bericht anzeigen') + ': ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                         (click)="toggleOutputExpanded.emit(run.id)"
                       >
                         <z-icon [name]="expandedOutputs().has(run.id) ? 'expand_less' : 'expand_more'" size="sm" />
@@ -424,6 +434,7 @@
                     size="sm"
                     type="button"
                     [loading]="cancelingRunId() === run.id"
+                    [attr.aria-label]="'Abbrechen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                     (click)="cancelRun.emit(run.id)"
                   >
                     <z-icon name="stop_circle" size="sm" />
@@ -437,6 +448,7 @@
                     size="sm"
                     type="button"
                     [loading]="loadingDiffRunId() === run.id"
+                    [attr.aria-label]="'Worktree-Diff ansehen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                     (click)="openWorktreeDiff.emit(run.id)"
                   >
                     <z-icon name="difference" size="sm" />
@@ -446,7 +458,7 @@
                   @if (!isActive) {
                     <z-select size="sm">
                       <select
-                        aria-label="Merge-Strategie"
+                        [attr.aria-label]="'Merge-Strategie für ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                         [ngModel]="getMergeStrategy(run.id)"
                         (ngModelChange)="mergeStrategyChange.emit({ runId: run.id, strategy: $event })"
                       >
@@ -461,6 +473,7 @@
                       size="sm"
                       type="button"
                       [loading]="mergingRunId() === run.id"
+                      [attr.aria-label]="'In Main mergen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                       (click)="mergeWorktree.emit(run.id)"
                     >
                       <z-icon name="call_merge" size="sm" />
@@ -472,6 +485,7 @@
                       size="sm"
                       type="button"
                       [loading]="cleaningRunId() === run.id"
+                      [attr.aria-label]="'Worktree aufräumen: ' + (run.subagentTitle || run.subagentId) + ' (' + run.id + ')'"
                       (click)="cleanupWorktree.emit(run.id)"
                     >
                       <z-icon name="cleaning_services" size="sm" />

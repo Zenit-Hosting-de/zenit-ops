@@ -62,7 +62,7 @@
     }
 
     @if (currentRun.error) {
-      <z-alert status="danger" icon="error" title="Lauf mit Fehler beendet">
+      <z-alert status="danger" role="alert" icon="error" title="Lauf mit Fehler beendet">
         {{ currentRun.error }}
       </z-alert>
     } @else if (currentRun.summary) {
@@ -277,7 +277,7 @@
                   class="caption sd-ext-link"
                   [href]="b.url"
                   target="_blank"
-                  rel="noopener"
+                  rel="noopener noreferrer"
                 >
                   {{ b.url }}
                 </a>

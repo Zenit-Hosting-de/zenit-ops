@@ -1,0 +1,105 @@
+<z-panel title="Ausführungsziel für Power-Prompts">
+  <div class="ops-form-row">
+    <z-field
+      label="Ziel (Repo-Layer oder Multi-Repo Pipeline)"
+      for="ce-prompt-target"
+    >
+      <z-select>
+        <select
+          id="ce-prompt-target"
+          name="promptTarget"
+          [ngModel]="promptTarget()"
+          (ngModelChange)="promptTargetChange.emit($event)"
+        >
+          @if (layers().length > 0) {
+            <option value="__pipeline__">
+              Multi-Repo Pipeline ({{ layers().length }} Repos orchestriert)
+            </option>
+            @for (layer of layers(); track layer.id) {
+              <option [value]="layer.id">
+                Repo-Layer: {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+              </option>
+            }
+          }
+          <option value="__workspace__">
+            Master-Orchestrator ({{ workspaceName() }})
+          </option>
+        </select>
+      </z-select>
+    </z-field>
+
+    @if (promptTarget() === '__pipeline__' && layers().length > 0) {
+      <z-field label="Pipeline Start-Ebene" for="ce-prompt-start-layer">
+        <z-select>
+          <select
+            id="ce-prompt-start-layer"
+            name="pipelineStartLayer"
+            [ngModel]="pipelineStartLayer()"
+            (ngModelChange)="pipelineStartLayerChange.emit($event)"
+          >
+            @for (layer of layers(); track layer.id) {
+              <option [value]="layer.id">
+                {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+              </option>
+            }
+          </select>
+        </z-select>
+      </z-field>
+    }
+
+    <z-field
+      label="Optionaler Fokus (Pfad, Modul oder Ticket-Hinweis)"
+      for="ce-prompt-focus"
+    >
+      <input
+        zInput
+        id="ce-prompt-focus"
+        name="promptFocus"
+        [ngModel]="promptFocus()"
+        (ngModelChange)="promptFocusChange.emit($event)"
+        placeholder="z. B. internal/server/ oder Auth-Flow"
+      />
+    </z-field>
+  </div>
+</z-panel>
+
+<z-panel title="Kuratierte 1-Klick Entwickler Power-Prompts">
+  <div class="ce-prompt-grid">
+    @for (item of powerPrompts(); track item.id) {
+      <article class="ce-prompt-card">
+        <div class="z-stack ce-prompt-card__body">
+          <div class="ce-prompt-card__head">
+            <span class="ce-prompt-card__title title-sm">
+              <z-icon [name]="item.icon" size="sm" />
+              {{ item.title }}
+            </span>
+            <z-badge [status]="item.badgeStatus">{{ item.category }}</z-badge>
+          </div>
+
+          <p class="body-sm z-muted ce-prompt-card__summary">
+            {{ item.summary }}
+          </p>
+
+          <p class="caption ce-prompt-preview">{{ item.prompt }}</p>
+        </div>
+
+        <div class="ce-prompt-card__foot">
+          <span class="caption z-mono z-subtle">
+            Ziel: {{ targetLabel() }}
+          </span>
+          <button
+            zBtn="primary"
+            size="sm"
+            type="button"
+            [attr.aria-label]="'Jetzt ausführen: ' + item.title"
+            [loading]="runningPromptId() === item.id"
+            (click)="runPowerPrompt.emit(item)"
+          >
+            <z-icon name="play_arrow" size="sm" />
+            Jetzt ausführen
+          </button>
+        </div>
+      </article>
+    }
+  </div>
+</z-panel>

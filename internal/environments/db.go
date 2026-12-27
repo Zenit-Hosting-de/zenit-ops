@@ -103,7 +103,7 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 
 	// Allow psql read-only meta-commands (\d, \dt, \d+, \dt+) ONLY as standalone single-line commands.
 	if strings.HasPrefix(trimmed, `\`) {
-		if strings.ContainsAny(trimmed, "\n\r\v\f;") || strings.Contains(trimmed, `\!`) {
+		if strings.ContainsAny(sql, "\r\v\f") || strings.ContainsAny(trimmed, "\n;") || strings.Contains(trimmed, `\!`) {
 			return errors.New("multi-line, chained, or shell psql meta-commands are not allowed")
 		}
 		fields := strings.Fields(trimmed)
@@ -123,7 +123,7 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 		return fmt.Errorf("psql meta-command %q is not allowed", cmd)
 	}
 
-	stripped, quotedIdents, hasUnicodeIdent := scanSQLCommentsAndLiterals(trimmed)
+	stripped, quotedIdents, hasUnicodeIdent, trailingSemiIdx := scanSQLCommentsAndLiterals(trimmed)
 	cleaned := strings.TrimSpace(stripped)
 	if cleaned == "" {
 		return errors.New("SQL query contains no executable statement")
@@ -134,10 +134,11 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 		return errors.New("psql backslash meta-commands are not allowed")
 	}
 
-	// Reject multi-statement semicolon chains (allow at most one trailing semicolon).
-	withoutTrailing := strings.TrimRight(cleaned, " \t\n\r")
-	if strings.HasSuffix(withoutTrailing, ";") {
-		withoutTrailing = strings.TrimSpace(strings.TrimSuffix(withoutTrailing, ";"))
+	// Reject multi-statement semicolon chains (allow at most one trailing semicolon
+	// followed only by whitespace and closed comments).
+	withoutTrailing := cleaned
+	if trailingSemiIdx >= 0 {
+		withoutTrailing = strings.TrimSpace(stripped[:trailingSemiIdx])
 	}
 	if strings.Contains(withoutTrailing, ";") {
 		return errors.New("multiple SQL statements (semicolon chaining) are not allowed")
@@ -185,11 +186,15 @@ func ValidateSQLSafety(sql string, readOnly bool) error {
 // scanSQLCommentsAndLiterals removes SQL comments (-- and /* */) and replaces string literals
 // ('...', E'...', U&'...', $$...$$) and quoted identifiers ("...", U&"...") with spaces so keyword,
 // backslash, and semicolon scanning cannot be bypassed or triggered by literal contents. It also
-// extracts unquoted double-quoted identifier names and reports Unicode-escaped identifiers (U&"...").
-func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []string, hasUnicodeIdent bool) {
+// extracts unquoted double-quoted identifier names, reports Unicode-escaped identifiers (U&"..."),
+// and returns trailingSemiIdx in stripped when there is exactly one semicolon followed only by
+// whitespace, line comments, and properly closed block comments (otherwise -1).
+func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []string, hasUnicodeIdent bool, trailingSemiIdx int) {
 	var b strings.Builder
 	b.Grow(len(s))
 	n := len(s)
+	semiCount := 0
+	trailingSemiIdx = -1
 	for i := 0; i < n; {
 		// Line comment --
 		if i+1 < n && s[i] == '-' && s[i+1] == '-' {
@@ -215,11 +220,15 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 					i++
 				}
 			}
+			if depth > 0 {
+				trailingSemiIdx = -1
+			}
 			b.WriteByte(' ')
 			continue
 		}
 		// PostgreSQL C-style escape string E'...' / e'...'
 		if (s[i] == 'E' || s[i] == 'e') && i+1 < n && s[i+1] == '\'' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
 			i += 2
 			for i < n {
 				if s[i] == '\\' {
@@ -245,6 +254,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 		}
 		// PostgreSQL Unicode escape string U&'...' / u&'...'
 		if (s[i] == 'U' || s[i] == 'u') && i+2 < n && s[i+1] == '&' && s[i+2] == '\'' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
 			i += 3
 			for i < n {
 				if s[i] == '\'' {
@@ -262,6 +272,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 		}
 		// PostgreSQL Unicode escape identifier U&"..." / u&"..."
 		if (s[i] == 'U' || s[i] == 'u') && i+2 < n && s[i+1] == '&' && s[i+2] == '"' && !isPrecededBySQLIdentChar(s, i) {
+			trailingSemiIdx = -1
 			hasUnicodeIdent = true
 			i += 3
 			for i < n {
@@ -280,6 +291,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 		}
 		// Single-quoted string literal '...'
 		if s[i] == '\'' {
+			trailingSemiIdx = -1
 			i++
 			for i < n {
 				if s[i] == '\'' {
@@ -297,6 +309,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 		}
 		// Double-quoted identifier "..."
 		if s[i] == '"' {
+			trailingSemiIdx = -1
 			i++
 			var ident strings.Builder
 			for i < n {
@@ -324,6 +337,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 			if endTag < n {
 				firstR, _ := utf8.DecodeRuneInString(s[endTag:])
 				if firstR != '$' && !(unicode.IsLetter(firstR) || firstR == '_') {
+					trailingSemiIdx = -1
 					b.WriteByte(s[i])
 					i++
 					continue
@@ -337,6 +351,7 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 				endTag += size
 			}
 			if endTag < n && s[endTag] == '$' {
+				trailingSemiIdx = -1
 				tag := s[i : endTag+1]
 				closeIdx := strings.Index(s[endTag+1:], tag)
 				if closeIdx >= 0 {
@@ -348,10 +363,26 @@ func scanSQLCommentsAndLiterals(s string) (stripped string, quotedIdents []strin
 				break
 			}
 		}
-		b.WriteByte(s[i])
-		i++
+		// Statement separator ;
+		if s[i] == ';' {
+			semiCount++
+			if semiCount == 1 {
+				trailingSemiIdx = b.Len()
+			} else {
+				trailingSemiIdx = -1
+			}
+			b.WriteByte(';')
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			trailingSemiIdx = -1
+		}
+		b.WriteString(s[i : i+size])
+		i += size
 	}
-	return b.String(), quotedIdents, hasUnicodeIdent
+	return b.String(), quotedIdents, hasUnicodeIdent, trailingSemiIdx
 }
 
 func isPrecededBySQLIdentChar(s string, i int) bool {

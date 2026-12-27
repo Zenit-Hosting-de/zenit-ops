@@ -267,6 +267,9 @@ func cloneRun(src *PipelineRun) *PipelineRun {
 	}
 	cp.Layers = make(map[string]*LayerExecution, len(src.Layers))
 	for k, v := range src.Layers {
+		if v == nil {
+			continue
+		}
 		lcp := *v
 		if v.ChangedAPIFiles != nil {
 			lcp.ChangedAPIFiles = append([]string(nil), v.ChangedAPIFiles...)

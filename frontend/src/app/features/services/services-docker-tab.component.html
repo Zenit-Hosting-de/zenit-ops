@@ -1,6 +1,6 @@
 <div class="z-stack">
   @if (error(); as dErr) {
-    <z-alert status="danger" icon="error" title="Docker-Übersicht konnte nicht geladen werden">
+    <z-alert status="danger" role="alert" icon="error" title="Docker-Übersicht konnte nicht geladen werden">
       {{ dErr }}
       <button
         zBtn="secondary"
@@ -501,7 +501,7 @@
                   <z-skeleton width="70%" />
                 </div>
               } @else if (containerInspectError(); as insErr) {
-                <z-alert status="danger" icon="error" title="Inspect fehlgeschlagen">
+                <z-alert status="danger" role="alert" icon="error" title="Inspect fehlgeschlagen">
                   {{ insErr }}
                 </z-alert>
               } @else if (containerInspect(); as ins) {
@@ -594,7 +594,7 @@
                   <z-skeleton width="80%" />
                 </div>
               } @else if (containerStatsError(); as stErr) {
-                <z-alert status="danger" icon="error" title="Container-Stats fehlgeschlagen">
+                <z-alert status="danger" role="alert" icon="error" title="Container-Stats fehlgeschlagen">
                   {{ stErr }}
                 </z-alert>
               } @else if (containerStats(); as st) {
@@ -670,7 +670,7 @@
                 </div>
 
                 @if (dockerExecError(); as exErr) {
-                  <z-alert status="danger" icon="error" title="Exec fehlgeschlagen">
+                  <z-alert status="danger" role="alert" icon="error" title="Exec fehlgeschlagen">
                     {{ exErr }}
                   </z-alert>
                 }

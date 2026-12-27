@@ -1,0 +1,217 @@
+<z-panel id="task-create-panel" title="Neue Aufgabe / Ticket erstellen" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button zBtn="ghost" size="sm" type="button" (click)="closePanel.emit()">
+      <z-icon name="close" size="sm" />
+      Schließen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <!-- KI-Erstell-Hilfe -->
+    <div class="task-assist-box">
+      <div class="task-assist-box__head">
+        <div class="z-cluster">
+          <z-icon name="auto_awesome" size="sm" />
+          <label class="title-sm" for="task-assist-input">KI-Erstell-Hilfe</label>
+          <span class="caption z-muted" id="task-assist-hint">
+            Freitext, Fehlermeldung oder Idee einfügen — alle Felder werden editierbar vorausgefüllt.
+          </span>
+        </div>
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="assisting()"
+          [disabled]="assisting() || !draft().assistInput.trim()"
+          (click)="generateAssist.emit()"
+        >
+          <z-icon name="auto_awesome" size="sm" />
+          Vorschlag generieren
+        </button>
+      </div>
+
+      <textarea
+        zInput
+        id="task-assist-input"
+        name="assistInput"
+        rows="2"
+        aria-describedby="task-assist-hint"
+        [ngModel]="draft().assistInput"
+        (ngModelChange)="patchDraft({ assistInput: $event })"
+        placeholder="z. B. Fehlermeldung, Stacktrace, Bug-Beobachtung oder Feature-Idee einfügen…"
+      ></textarea>
+
+      @if (assistHints().length > 0 || assistAffectedFiles().length > 0) {
+        <div class="task-assist-box__hints" role="status" aria-live="polite">
+          @if (assistHints().length > 0) {
+            <div class="caption z-muted">
+              <strong>Hinweise:</strong> {{ assistHints().join(' · ') }}
+            </div>
+          }
+          @if (assistAffectedFiles().length > 0) {
+            <div class="task-triage-box__files">
+              @for (file of assistAffectedFiles(); track file) {
+                <z-badge status="neutral"><span class="z-mono">{{ file }}</span></z-badge>
+              }
+            </div>
+          }
+        </div>
+      }
+    </div>
+
+    <!-- Main Create Form -->
+    <form class="z-stack" (ngSubmit)="submitTask.emit()" aria-label="Neue Aufgabe oder Ticket anlegen">
+      <div class="ops-form-row">
+        <z-field label="Titel" for="task-title">
+          <input
+            zInput
+            size="sm"
+            id="task-title"
+            name="newTitle"
+            required
+            [ngModel]="draft().title"
+            (ngModelChange)="patchDraft({ title: $event })"
+            placeholder="Kurzer, präziser Titel für Aufgabe oder Ticket…"
+          />
+        </z-field>
+
+        <z-field label="Kategorie" for="task-category">
+          <z-select size="sm">
+            <select
+              id="task-category"
+              name="newCategory"
+              [ngModel]="draft().category"
+              (ngModelChange)="patchDraft({ category: $event })"
+            >
+              @for (cat of categoryOptions; track cat.value) {
+                <option [value]="cat.value">{{ cat.label }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Priorität" for="task-priority">
+          <z-select size="sm">
+            <select
+              id="task-priority"
+              name="newPriority"
+              [ngModel]="draft().priority"
+              (ngModelChange)="onPriorityChange($event)"
+            >
+              <option value="low">Niedrig</option>
+              <option value="medium">Mittel</option>
+              <option value="high">Hoch</option>
+              <option value="critical">Kritisch</option>
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <div class="ops-form-row">
+        <z-field label="Ziel-Layer" for="task-layer">
+          <z-select size="sm">
+            <select
+              id="task-layer"
+              name="newTargetLayer"
+              [ngModel]="draft().targetLayer"
+              (ngModelChange)="patchDraft({ targetLayer: $event })"
+            >
+              <option value="">Gesamt-Projekt</option>
+              @for (layer of layers(); track layer.id) {
+                <option [value]="layer.id">
+                  {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                </option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Tags (kommagetrennt)" for="task-tags">
+          <input
+            zInput
+            size="sm"
+            id="task-tags"
+            name="newTags"
+            [ngModel]="draft().tagsText"
+            (ngModelChange)="patchDraft({ tagsText: $event })"
+            placeholder="api, frontend, auth"
+          />
+        </z-field>
+
+        <z-field label="Goal (optional)" for="task-goal">
+          <z-select size="sm">
+            <select
+              id="task-goal"
+              name="newGoalId"
+              [ngModel]="draft().goalId"
+              (ngModelChange)="patchDraft({ goalId: $event })"
+            >
+              <option value="">Kein Goal</option>
+              @for (goal of goals(); track goal.id) {
+                <option [value]="goal.id">{{ goal.title }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+
+        <z-field label="Abhängigkeit (optional)" for="task-depends-on">
+          <z-select size="sm">
+            <select
+              id="task-depends-on"
+              name="newDependsOn"
+              [ngModel]="draft().dependsOn"
+              (ngModelChange)="patchDraft({ dependsOn: $event })"
+            >
+              <option value="">Keine Abhängigkeit</option>
+              @for (existing of tasks(); track existing.id) {
+                <option [value]="existing.id">{{ existing.title }}</option>
+              }
+            </select>
+          </z-select>
+        </z-field>
+      </div>
+
+      <z-field
+        label="Beschreibung / Akzeptanzkriterien"
+        for="task-desc"
+        hint="Strg+Enter / Cmd+Enter zum sofortigen Erstellen"
+      >
+        <textarea
+          zInput
+          id="task-desc"
+          name="newDescription"
+          rows="3"
+          [ngModel]="draft().description"
+          (ngModelChange)="patchDraft({ description: $event })"
+          (keydown)="onTextareaKeydown($event)"
+          placeholder="Spezifikation, Reproduktionsschritte oder Akzeptanzkriterien…"
+        ></textarea>
+      </z-field>
+
+      <div class="task-triage-toggle">
+        <div class="task-triage-toggle__text">
+          <span class="body-sm"><strong>KI automatisch prüfen lassen (Auto-Triage)</strong></span>
+          <span class="caption z-muted" id="task-create-auto-triage-hint">
+            Prüft bei Eingang automatisch Ist-Zustand, Ursache &amp; Fix-Vorschlag
+          </span>
+        </div>
+        <z-toggle
+          [checked]="draft().autoTriage"
+          ariaLabel="KI automatisch prüfen lassen (Auto-Triage)"
+          ariaDescribedby="task-create-auto-triage-hint"
+          (checkedChange)="patchDraft({ autoTriage: $event })"
+        />
+      </div>
+
+      <div class="task-edit-actions">
+        <button zBtn="primary" size="sm" type="submit" [loading]="creating()">
+          <z-icon name="add" size="sm" />
+          Aufgabe / Ticket anlegen
+        </button>
+        <button zBtn="ghost" size="sm" type="button" [disabled]="creating()" (click)="closePanel.emit()">
+          Abbrechen
+        </button>
+      </div>
+    </form>
+  </div>
+</z-panel>

@@ -30,6 +30,7 @@
         [zBtn]="value().trim() === cp.expr ? 'primary' : 'secondary'"
         size="sm"
         type="button"
+        [attr.aria-pressed]="value().trim() === cp.expr"
         (click)="valueChange.emit(cp.expr)"
       >
         {{ cp.label }}

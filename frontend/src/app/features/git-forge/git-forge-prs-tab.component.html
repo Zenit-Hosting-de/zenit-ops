@@ -1,0 +1,339 @@
+<div class="forge-tab-body">
+  @if (!workspaceId()) {
+    <z-empty-state title="Kein Workspace ausgewählt">
+      Wähle links einen Workspace aus, um Pull Requests oder Merge Requests zu verwalten.
+      <a zBtn="primary" routerLink="/repos" zEmptyAction>Workspaces anzeigen</a>
+    </z-empty-state>
+  } @else {
+    @if (activeDetected(); as det) {
+      @if (!det.detected) {
+        <z-alert
+          status="warning"
+          title="Kein GitHub- oder GitLab-Remote für diese Ebene erkannt"
+        >
+          {{ det.error || 'Prüfe die Git-Remote-URL oder lege eine passende Custom-Instanz im Tab „Instanzen“ an.' }}
+          <button
+            zAlertAction
+            zBtn="secondary"
+            size="sm"
+            type="button"
+            (click)="openInstancesTab.emit()"
+          >
+            Instanzen öffnen
+          </button>
+        </z-alert>
+      }
+    }
+
+    @if (prsError()) {
+      <z-alert status="danger" role="alert" title="Pull &amp; Merge Requests konnten nicht geladen werden">
+        {{ prsError() }}
+      </z-alert>
+    }
+
+    <z-panel
+      [title]="
+        activeDetected()?.fullPath
+          ? 'Pull & Merge Requests — ' + activeDetected()?.fullPath
+          : 'Pull & Merge Requests'
+      "
+    >
+      <div class="z-cluster" zPanelActions>
+        <z-select>
+          <select
+            aria-label="PR-Status filtern"
+            [ngModel]="prStateFilter()"
+            (ngModelChange)="onPRFilterChange($event)"
+          >
+            <option value="open">Offen</option>
+            <option value="closed">Geschlossen / Gemergt</option>
+            <option value="all">Alle</option>
+          </select>
+        </z-select>
+
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          [loading]="loadingPRs()"
+          (click)="loadPRs()"
+        >
+          <z-icon name="refresh" size="sm" />
+          Aktualisieren
+        </button>
+      </div>
+
+      @if (prs().length === 0 && !loadingPRs()) {
+        <z-empty-state title="Keine Pull oder Merge Requests gefunden">
+          Für den aktuellen Filter ({{ filterLabel(prStateFilter()) }}) liegen keine Einträge vor.
+        </z-empty-state>
+      } @else {
+        <z-table-container ariaLabel="Pull und Merge Requests">
+          <table zTable>
+            <thead>
+              <tr>
+                <th>Nr.</th>
+                <th>Titel</th>
+                <th>Branches</th>
+                <th>Autor</th>
+                <th>Status</th>
+                <th>Aktionen</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (pr of prs(); track pr.number) {
+                <tr [class.forge-row--selected]="selectedPRNumber() === pr.number">
+                  <td class="mono-sm">{{ prPrefix(pr) }}{{ pr.number }}</td>
+                  <td>
+                    <div class="forge-cell-stack">
+                      <div class="z-cluster">
+                        <button
+                          type="button"
+                          class="forge-title-btn title-sm"
+                          (click)="openPRDetail(pr)"
+                        >
+                          {{ pr.title }}
+                        </button>
+                        @if (pr.url) {
+                          <a
+                            class="forge-link caption z-muted"
+                            [href]="pr.url"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Auf Forge öffnen"
+                            [attr.aria-label]="'Pull Request ' + prPrefix(pr) + pr.number + ' auf Forge öffnen'"
+                          >
+                            <z-icon name="open_in_new" size="sm" />
+                          </a>
+                        }
+                        @if (pr.draft) {
+                          <z-badge status="warning">Entwurf</z-badge>
+                        }
+                        @if (pr.mergeable) {
+                          <z-badge [status]="mergeableBadgeStatus(pr.mergeable)">
+                            {{ mergeableLabel(pr.mergeable) }}
+                          </z-badge>
+                        }
+                      </div>
+                      @if (pr.labels && pr.labels.length > 0) {
+                        <div class="forge-labels">
+                          @for (lbl of pr.labels; track lbl) {
+                            <z-badge status="neutral">{{ lbl }}</z-badge>
+                          }
+                        </div>
+                      }
+                    </div>
+                  </td>
+                  <td class="mono-sm">
+                    {{ pr.sourceBranch }} → {{ pr.targetBranch }}
+                  </td>
+                  <td class="body-sm">{{ pr.author || '—' }}</td>
+                  <td>
+                    <z-badge [status]="prStateBadgeStatus(pr.state)" [dot]="true">
+                      {{ pr.state }}
+                    </z-badge>
+                  </td>
+                  <td>
+                    <div class="forge-merge-row">
+                      <button
+                        [zBtn]="selectedPRNumber() === pr.number ? 'primary' : 'secondary'"
+                        size="sm"
+                        type="button"
+                        (click)="togglePRDetail(pr)"
+                      >
+                        <z-icon name="rate_review" size="sm" />
+                        {{ selectedPRNumber() === pr.number ? 'Details schließen' : 'Review & Diff' }}
+                      </button>
+                      @if (pr.state === 'open') {
+                        <z-select>
+                          <select
+                            [attr.aria-label]="'Merge-Methode für Nr. ' + pr.number"
+                            [ngModel]="getMergeMethod(pr.number)"
+                            (ngModelChange)="setMergeMethod(pr.number, $event)"
+                          >
+                            <option value="merge">merge</option>
+                            <option value="squash">squash</option>
+                            <option value="rebase">rebase</option>
+                          </select>
+                        </z-select>
+                        <button
+                          zBtn="primary"
+                          size="sm"
+                          type="button"
+                          [loading]="mergingPRNumber() === pr.number"
+                          (click)="mergePR(pr)"
+                        >
+                          <z-icon name="merge" size="sm" />
+                          Merge
+                        </button>
+                      }
+                      <button
+                        zBtn="secondary"
+                        size="sm"
+                        type="button"
+                        (click)="togglePRComment(pr.number)"
+                      >
+                        <z-icon name="comment" size="sm" />
+                        Kommentar
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+
+                @if (commentingPRNumber() === pr.number) {
+                  <tr>
+                    <td colspan="6">
+                      <form
+                        class="forge-inline-comment"
+                        (ngSubmit)="submitPRComment(pr)"
+                      >
+                        <z-field
+                          [label]="'Kommentar zu ' + prPrefix(pr) + pr.number"
+                          [for]="'pr-comment-' + pr.number"
+                        >
+                          <textarea
+                            zInput
+                            [id]="'pr-comment-' + pr.number"
+                            name="prCommentBody"
+                            rows="2"
+                            [ngModel]="prCommentBody()"
+                            (ngModelChange)="prCommentBody.set($event)"
+                            placeholder="Review-Hinweis oder Rückmeldung schreiben …"
+                          ></textarea>
+                        </z-field>
+                        <div class="z-cluster">
+                          <button
+                            zBtn="primary"
+                            size="sm"
+                            type="submit"
+                            [loading]="submittingPRComment()"
+                          >
+                            <z-icon name="send" size="sm" />
+                            Kommentar senden
+                          </button>
+                          <button
+                            zBtn="ghost"
+                            size="sm"
+                            type="button"
+                            (click)="cancelPRComment()"
+                          >
+                            Abbrechen
+                          </button>
+                        </div>
+                      </form>
+                    </td>
+                  </tr>
+                }
+              }
+            </tbody>
+          </table>
+        </z-table-container>
+      }
+    </z-panel>
+
+    @if (selectedPRDetail(); as activePR) {
+      <app-git-forge-pr-detail
+        [pr]="activePR"
+        [files]="prFiles()"
+        [comments]="prComments()"
+        [expandedFiles]="expandedPRFiles()"
+        [loadingDetail]="loadingPRDetail()"
+        [detailError]="prDetailError()"
+        [reviewDraft]="reviewDraft()"
+        [submittingReview]="submittingPRReview()"
+        [runningAIReview]="runningAIReview()"
+        [aiReviewResult]="aiReviewResult()"
+        [runningAIFix]="runningAIFix()"
+        [showAIFixInput]="showAIFixInput()"
+        [aiFixInstructions]="aiFixInstructions()"
+        [aiFixResult]="aiFixResult()"
+        (reloadDetail)="reloadSelectedPRDetail()"
+        (closeDetail)="closePRDetail()"
+        (runAIReview)="runAIReviewPR($event)"
+        (toggleAIFixPanel)="toggleAIFixPanel()"
+        (aiFixInstructionsChange)="aiFixInstructions.set($event)"
+        (runAIFix)="runAIFixPR($event)"
+        (closeAIFixPanel)="showAIFixInput.set(false)"
+        (expandAllFiles)="expandAllPRFiles()"
+        (collapseAllFiles)="collapseAllPRFiles()"
+        (toggleFileExpand)="togglePRFileExpand($event)"
+        (prefillInlineComment)="prefillInlineComment($event)"
+        (reviewDraftPatch)="patchReviewDraft($event)"
+        (addInlineComment)="addInlineComment()"
+        (removeInlineComment)="removeInlineComment($event)"
+        (submitReview)="submitPRReview($event)"
+      />
+    }
+
+    <z-panel title="Neuen Pull / Merge Request erstellen">
+      <form class="z-stack" (ngSubmit)="createPR()">
+        <div class="ops-form-row">
+          <z-field label="Titel" for="pr-new-title">
+            <input
+              zInput
+              id="pr-new-title"
+              name="newPRTitle"
+              [ngModel]="newPRForm().title"
+              (ngModelChange)="patchNewPR({ title: $event })"
+              placeholder="z. B. feat: GitLab Custom-Instanz unterstützen"
+            />
+          </z-field>
+
+          <z-field label="Source-Branch" for="pr-new-source">
+            <input
+              zInput
+              id="pr-new-source"
+              name="newPRSource"
+              [mono]="true"
+              [ngModel]="newPRForm().sourceBranch"
+              (ngModelChange)="patchNewPR({ sourceBranch: $event })"
+              placeholder="z. B. feat/forge-integration"
+            />
+          </z-field>
+
+          <z-field label="Target-Branch (optional)" for="pr-new-target">
+            <input
+              zInput
+              id="pr-new-target"
+              name="newPRTarget"
+              [mono]="true"
+              [ngModel]="newPRForm().targetBranch"
+              (ngModelChange)="patchNewPR({ targetBranch: $event })"
+              placeholder="z. B. main"
+            />
+          </z-field>
+        </div>
+
+        <z-field label="Beschreibung" for="pr-new-body">
+          <textarea
+            zInput
+            id="pr-new-body"
+            name="newPRBody"
+            rows="3"
+            [ngModel]="newPRForm().body"
+            (ngModelChange)="patchNewPR({ body: $event })"
+            placeholder="Zusammenfassung der Änderungen, Tests und Hinweise …"
+          ></textarea>
+        </z-field>
+
+        <div class="forge-toggle-row">
+          <div class="forge-toggle-item">
+            <z-toggle
+              [checked]="newPRForm().draft"
+              (checkedChange)="patchNewPR({ draft: $event })"
+              ariaLabel="Als Entwurf erstellen"
+            />
+            <span class="body-sm">Als Entwurf (Draft) erstellen</span>
+          </div>
+        </div>
+
+        <div>
+          <button zBtn="primary" size="sm" type="submit" [loading]="creatingPR()">
+            <z-icon name="add" size="sm" />
+            PR / MR erstellen
+          </button>
+        </div>
+      </form>
+    </z-panel>
+  }
+</div>

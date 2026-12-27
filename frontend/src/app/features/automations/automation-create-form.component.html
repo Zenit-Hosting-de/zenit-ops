@@ -3,9 +3,9 @@
     <z-badge status="info">{{ getKindLabel(formKind()) }}</z-badge>
   </div>
 
-  <form class="z-stack" (ngSubmit)="onSubmit()">
+  <form class="z-stack" (ngSubmit)="onSubmit()" aria-label="Eigene Automation erstellen">
     @if (formError(); as fErr) {
-      <z-alert status="danger" title="Eingabe prüfen" icon="error">
+      <z-alert status="danger" role="alert" title="Eingabe prüfen" icon="error">
         {{ fErr }}
       </z-alert>
     }

@@ -1,6 +1,6 @@
 <div class="z-stack">
   @if (error(); as eErr) {
-    <z-alert status="danger" icon="error" title=".env-Analyse fehlgeschlagen">
+    <z-alert status="danger" role="alert" icon="error" title=".env-Analyse fehlgeschlagen">
       {{ eErr }}
       <button
         zBtn="secondary"
@@ -137,6 +137,8 @@
         @if (lastEnvSync(); as syncRes) {
           <z-alert
             status="success"
+            role="status"
+            aria-live="polite"
             icon="check_circle"
             [title]="syncRes.message || '.env-Synchronisation abgeschlossen'"
           >
@@ -199,6 +201,8 @@
       @if ((rep.secretFindings ?? []).length === 0) {
         <z-alert
           status="success"
+          role="status"
+          aria-live="polite"
           icon="verified_user"
           title="Keine geleakten Secrets in getrackten Dateien gefunden"
         >
@@ -372,9 +376,10 @@
 
         <!-- Filter Controls -->
         <div class="svc-env-filter-bar">
-          <z-field label="Variablen suchen">
+          <z-field label="Variablen suchen" for="svc-env-search">
             <input
               zInput
+              id="svc-env-search"
               type="search"
               placeholder="Nach Key, Quelle oder Datei filtern…"
               [ngModel]="envSearchQuery()"

@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/Zenit-Hosting-de/zenit-ops/internal/fsutil"
 )
 
 const chgMaxUntrackedDiffBytes = 64 * 1024
@@ -536,7 +538,7 @@ func SaveConflictResolution(ctx context.Context, dir, relPath, content string, s
 		absPath = verifiedAbs
 	}
 
-	if err := os.WriteFile(absPath, []byte(content), filePerm); err != nil {
+	if err := fsutil.WriteFileAtomic(absPath, []byte(content), filePerm); err != nil {
 		return fmt.Errorf("write conflict resolution %q: %w", cleanRel, err)
 	}
 
@@ -693,13 +695,13 @@ func InitRepository(ctx context.Context, req InitRepoRequest) (InitRepoResult, e
 
 	if req.CreateReadme {
 		readmeContent := fmt.Sprintf("# %s\n", folderName)
-		if err := os.WriteFile(filepath.Join(targetPath, "README.md"), []byte(readmeContent), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(targetPath, "README.md"), []byte(readmeContent), 0o644); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
 	}
 
 	if hasGitignore {
-		if err := os.WriteFile(filepath.Join(targetPath, ".gitignore"), []byte(gitignoreContent), 0o644); err != nil {
+		if err := fsutil.WriteFileAtomic(filepath.Join(targetPath, ".gitignore"), []byte(gitignoreContent), 0o644); err != nil {
 			return InitRepoResult{OK: false, RepoPath: targetPath, Branch: branch, Error: err.Error()}, err
 		}
 	}

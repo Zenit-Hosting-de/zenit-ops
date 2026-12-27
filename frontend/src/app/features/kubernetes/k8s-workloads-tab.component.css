@@ -1,0 +1,18 @@
+:host {
+  display: block;
+}
+
+.z-stack.k8s-section-stack {
+  gap: var(--space-2);
+}
+
+.k8s-scale-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.k8s-scale-val {
+  min-width: 48px;
+  text-align: center;
+}

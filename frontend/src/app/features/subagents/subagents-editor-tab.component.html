@@ -31,7 +31,7 @@
           </button>
         </z-empty-state>
       } @else {
-        <div class="sa-agent-list" role="listbox" aria-label="Installierte Subagents">
+        <div class="sa-agent-list" role="group" aria-label="Installierte Subagents">
           @for (agent of filteredInstalledAgents(); track agent.name) {
             @let spec = agent.spec;
             @let aid = spec?.id || stripMd(agent.name);
@@ -39,6 +39,7 @@
               type="button"
               class="sa-agent-item"
               [class.sa-agent-item--active]="!isNewDraft() && selectedAgentId() === aid"
+              [attr.aria-pressed]="!isNewDraft() && selectedAgentId() === aid"
               (click)="selectAgent.emit(agent)"
             >
               <div class="z-cluster sa-agent-item__row">
@@ -364,6 +365,7 @@
               [zBtn]="current.model === preset.model && current.effort === preset.effort ? 'primary' : 'secondary'"
               size="sm"
               type="button"
+              [attr.aria-pressed]="current.model === preset.model && current.effort === preset.effort"
               (click)="applyModelPreset(preset.provider, preset.model, preset.effort)"
             >
               {{ preset.label }}
@@ -384,7 +386,7 @@
             [checked]="current.worktree"
             (checkedChange)="patchDraft({ worktree: $event })"
             [disabled]="current.access === 'read-only'"
-            ariaLabel="Isolierten Worktree verwenden"
+            ariaLabel="Isolierter git worktree"
           />
           <span class="body-sm">
             Isolierter <code>git worktree</code>
@@ -396,7 +398,6 @@
           <z-checkbox
             [checked]="current.escalateOnRetry"
             (checkedChange)="patchDraft({ escalateOnRetry: $event })"
-            ariaLabel="Bei Retry automatisch eskalieren"
           >
             Escalate on Retry (z. B. Hydrogen → Neon)
           </z-checkbox>
@@ -434,6 +435,7 @@
               zInput
               size="sm"
               name="mcpToolDraft"
+              aria-label="MCP-Tools hinzufügen (kommagetrennt)"
               [mono]="true"
               [ngModel]="mcpToolDraft()"
               (ngModelChange)="mcpToolDraft.set($event)"
@@ -492,6 +494,7 @@
               zInput
               size="sm"
               name="ruleDraft"
+              aria-label="Regel-Dateiname hinzufügen"
               [mono]="true"
               [ngModel]="ruleDraft()"
               (ngModelChange)="ruleDraft.set($event)"

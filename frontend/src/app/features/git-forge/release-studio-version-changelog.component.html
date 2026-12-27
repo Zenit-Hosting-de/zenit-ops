@@ -1,0 +1,187 @@
+<div class="rel-vc-stack">
+  <!-- Version-Picker & SemVer-Vorschläge -->
+  <z-panel title="Version-Picker &amp; SemVer-Vorschläge">
+    <div class="z-cluster" zPanelActions>
+      @if (changelog().compareUrl; as compareUrl) {
+        <a
+          zBtn="ghost"
+          size="sm"
+          [href]="compareUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <z-icon name="compare_arrows" size="sm" />
+          Compare-Diff öffnen
+        </a>
+      }
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="regeneratingChangelog()"
+        [disabled]="!tagName().trim()"
+        (click)="regenerate.emit()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Changelog aktualisieren
+      </button>
+    </div>
+
+    <div class="rel-section">
+      <div class="rel-bump-row" role="group" aria-label="SemVer-Vorschläge">
+        @for (opt of bumpButtons(); track opt.key) {
+          <button
+            [zBtn]="selectedBump() === opt.key ? 'primary' : 'secondary'"
+            size="sm"
+            type="button"
+            [disabled]="!opt.version || regeneratingChangelog()"
+            (click)="selectBump.emit(opt)"
+          >
+            {{ opt.label }}: {{ opt.version }}
+          </button>
+        }
+      </div>
+
+      <div class="rel-reason-box">
+        <div class="z-cluster">
+          <z-icon name="lightbulb" size="sm" />
+          <span class="body-sm">
+            {{ changelog().bumpOptions.reason || 'SemVer-Analyse anhand der Commits seit dem letzten Tag.' }}
+          </span>
+        </div>
+        <div class="z-cluster">
+          <z-badge [status]="changelog().breakingCount > 0 ? 'danger' : 'neutral'">
+            Breaking: {{ changelog().breakingCount }}
+          </z-badge>
+          <z-badge [status]="changelog().featureCount > 0 ? 'info' : 'neutral'">
+            Features: {{ changelog().featureCount }}
+          </z-badge>
+          <z-badge [status]="changelog().fixCount > 0 ? 'success' : 'neutral'">
+            Fixes: {{ changelog().fixCount }}
+          </z-badge>
+          <z-badge status="neutral">
+            Gesamt: {{ changelog().commits.length }}
+          </z-badge>
+        </div>
+      </div>
+
+      <div class="rel-form-grid">
+        <z-field label="Tag-Name (SemVer)" for="rel-tag-name" hint="z. B. v1.12.0">
+          <input
+            zInput
+            id="rel-tag-name"
+            name="tagName"
+            type="text"
+            placeholder="v1.12.0"
+            [ngModel]="tagName()"
+            (ngModelChange)="tagNameChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field label="Release-Titel" for="rel-release-name" hint="Anzeigename auf GitHub / GitLab">
+          <input
+            zInput
+            id="rel-release-name"
+            name="releaseName"
+            type="text"
+            placeholder="Zenit Ops v1.12.0"
+            [ngModel]="releaseName()"
+            (ngModelChange)="releaseNameChange.emit($event)"
+          />
+        </z-field>
+
+        <z-field
+          label="Ziel-Branch / Ref (optional)"
+          for="rel-target-ref"
+          [hint]="'Standard: ' + (branch() || 'aktueller Branch')"
+        >
+          <input
+            zInput
+            id="rel-target-ref"
+            name="targetRef"
+            type="text"
+            [placeholder]="branch() || 'main'"
+            [ngModel]="targetRef()"
+            (ngModelChange)="targetRefChange.emit($event)"
+          />
+        </z-field>
+      </div>
+    </div>
+  </z-panel>
+
+  <!-- Release-Notes & Changelog Editor -->
+  <z-panel title="Release-Notes &amp; Changelog Editor">
+    <div class="z-cluster" zPanelActions>
+      @if (changelog().hasChangelogFile) {
+        <button
+          zBtn="secondary"
+          size="sm"
+          type="button"
+          (click)="toggleExistingChangelog.emit()"
+        >
+          <z-icon name="description" size="sm" />
+          {{
+            showExistingChangelog()
+              ? 'Bestehende CHANGELOG.md ausblenden'
+              : 'Bestehende CHANGELOG.md anzeigen'
+          }}
+        </button>
+      }
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [disabled]="releaseBody() === changelog().markdown"
+        (click)="resetBody.emit()"
+      >
+        <z-icon name="undo" size="sm" />
+        Entwurf zurücksetzen
+      </button>
+    </div>
+
+    <div class="rel-section">
+      <z-field
+        label="Release-Notes (Markdown)"
+        for="rel-changelog-editor"
+        hint="Wird als Body für das GitHub-/GitLab-Release sowie optional als neuer Abschnitt in CHANGELOG.md verwendet"
+      >
+        <textarea
+          zInput
+          id="rel-changelog-editor"
+          name="releaseBody"
+          class="ops-editor"
+          rows="12"
+          placeholder="Release-Notes und Änderungen im Markdown-Format..."
+          [ngModel]="releaseBody()"
+          (ngModelChange)="releaseBodyChange.emit($event)"
+        ></textarea>
+      </z-field>
+
+      @if (changelog().hasChangelogFile && showExistingChangelog()) {
+        <div class="rel-existing-box">
+          <div class="rel-head">
+            <div class="z-cluster">
+              <z-icon name="article" size="sm" />
+              <span class="title-sm">Bestehende CHANGELOG.md</span>
+              @if (changelog().changelogFilePath; as filePath) {
+                <span class="mono-sm z-muted">{{ filePath }}</span>
+              }
+            </div>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="closeExistingChangelog.emit()"
+            >
+              <z-icon name="close" size="sm" />
+              Schließen
+            </button>
+          </div>
+          <pre class="ops-code-box mono-sm">{{
+            changelog().existingChangelog || 'Datei ist leer.'
+          }}</pre>
+        </div>
+      }
+    </div>
+  </z-panel>
+</div>

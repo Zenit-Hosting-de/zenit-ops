@@ -1,0 +1,124 @@
+@if (chordPending()) {
+  <div class="sm-chord-pill caption" role="status" aria-live="polite">
+    <kbd class="sm-kbd mono-sm">g</kbd>
+    <span>Gehe zu…</span>
+    <span class="mono-sm z-subtle">c · r · m · p · a · t · i · g · k · s · e · d</span>
+  </div>
+}
+
+@if (isOpen()) {
+  <div
+    class="sm-backdrop"
+    role="presentation"
+    (click)="onBackdropClick($event)"
+  >
+    <div
+      class="sm-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="sm-dialog-title"
+      tabindex="-1"
+      cdkTrapFocus
+      [cdkTrapFocusAutoCapture]="true"
+      (click)="$event.stopPropagation()"
+    >
+      <header class="sm-header">
+        <div class="sm-header__lead">
+          <span class="sm-header__icon">
+            <z-icon name="keyboard" size="md" />
+          </span>
+          <div class="sm-header__titles">
+            <h2 id="sm-dialog-title" class="title-sm sm-title">Tastenkürzel &amp; Schnellnavigation</h2>
+            <p class="caption sm-subtitle">
+              Konfliktfreie globale Shortcuts für macOS &amp; Linux (DE/EN-Tastaturen) — ohne Browser-Kollisionen.
+            </p>
+          </div>
+        </div>
+        <button
+          zBtn="ghost"
+          size="sm"
+          type="button"
+          aria-label="Tastenkürzel schließen"
+          (click)="close()"
+        >
+          <z-icon name="close" size="sm" />
+        </button>
+      </header>
+
+      <div class="sm-body">
+        <section class="sm-section" aria-label="Allgemeine Steuerung">
+          <div class="sm-section__head">
+            <span class="caption sm-section__title">Allgemein, Overlays &amp; Editoren</span>
+            <z-badge status="neutral">{{ generalShortcuts.length }}</z-badge>
+          </div>
+          <div class="sm-list">
+            @for (item of generalShortcuts; track item.label) {
+              <div class="sm-row">
+                <div class="sm-row__lead">
+                  <span class="sm-row__icon">
+                    <z-icon [name]="item.icon" size="sm" />
+                  </span>
+                  <div class="sm-row__text">
+                    <span class="body-sm sm-row__label">{{ item.label }}</span>
+                    <span class="caption sm-row__desc">{{ item.description }}</span>
+                  </div>
+                </div>
+                <div class="sm-keys">
+                  @for (key of item.keys; track $index) {
+                    <kbd class="sm-kbd mono-sm">{{ key }}</kbd>
+                  }
+                </div>
+              </div>
+            }
+          </div>
+        </section>
+
+        <section class="sm-section" aria-label="Schnellnavigation mit g-Chords">
+          <div class="sm-section__head">
+            <span class="caption sm-section__title">Schnellnavigation (g + Taste)</span>
+            <z-badge status="info">{{ navigationShortcuts.length }} Bereiche</z-badge>
+          </div>
+          <div class="sm-list">
+            @for (item of navigationShortcuts; track item.label) {
+              <button
+                type="button"
+                class="sm-row sm-row--interactive"
+                (click)="navigateTo(item.route!)"
+              >
+                <div class="sm-row__lead">
+                  <span class="sm-row__icon">
+                    <z-icon [name]="item.icon" size="sm" />
+                  </span>
+                  <div class="sm-row__text">
+                    <span class="body-sm sm-row__label">{{ item.label }}</span>
+                    <span class="caption sm-row__desc">{{ item.description }}</span>
+                  </div>
+                </div>
+                <div class="sm-keys">
+                  @for (key of item.keys; track $index; let isLast = $last) {
+                    <kbd class="sm-kbd mono-sm">{{ key }}</kbd>
+                    @if (!isLast) {
+                      <span class="caption z-subtle">dann</span>
+                    }
+                  }
+                </div>
+              </button>
+            }
+          </div>
+        </section>
+      </div>
+
+      <footer class="sm-footer caption">
+        <span class="sm-footer__hint">
+          <kbd class="sm-kbd mono-sm">?</kbd>
+          <span>Übersicht umschalten</span>
+          <kbd class="sm-kbd mono-sm">g</kbd>
+          <span>+ Taste für Navigation</span>
+          <kbd class="sm-kbd mono-sm">Esc</kbd>
+          <span>Schließen</span>
+        </span>
+        <span class="mono-sm">Zenit Ops Shortcuts</span>
+      </footer>
+    </div>
+  </div>
+}

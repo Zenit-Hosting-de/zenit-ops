@@ -408,7 +408,11 @@ func (e *Engine) emitHubParseWarning(wsID, hubLayerID, provider, warn string, sn
 func refreshActiveLayersLocked(rt *runRuntime) {
 	active := make([]string, 0)
 	for _, id := range rt.run.LayerOrder {
-		st := rt.run.Layers[id].Status
+		le := rt.run.Layers[id]
+		if le == nil {
+			continue
+		}
+		st := le.Status
 		if st == StatePlanning || st == StateRunning || st == StateHookRunning || st == StateQueued {
 			active = append(active, id)
 		}

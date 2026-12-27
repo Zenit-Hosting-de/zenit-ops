@@ -10,6 +10,7 @@
           [id]="triggerId()"
           [name]="triggerName()"
           [ngModel]="triggerEvent()"
+          [ngModelOptions]="{ standalone: true }"
           (ngModelChange)="triggerEventChange.emit($event)"
         >
           @for (opt of triggerEventOptions; track opt.value) {
@@ -25,6 +26,7 @@
           [id]="onSuccessId()"
           [name]="onSuccessName()"
           [ngModel]="onSuccessTaskId()"
+          [ngModelOptions]="{ standalone: true }"
           (ngModelChange)="onSuccessTaskIdChange.emit($event)"
         >
           <option value="">— Kein Folge-Schritt —</option>
@@ -41,6 +43,7 @@
           [id]="onFailureId()"
           [name]="onFailureName()"
           [ngModel]="onFailureTaskId()"
+          [ngModelOptions]="{ standalone: true }"
           (ngModelChange)="onFailureTaskIdChange.emit($event)"
         >
           <option value="">— Kein Fehler-Handler —</option>
@@ -64,6 +67,7 @@
           [id]="notifyUrlId()"
           [name]="notifyUrlName()"
           [ngModel]="notifyWebhookUrl()"
+          [ngModelOptions]="{ standalone: true }"
           (ngModelChange)="notifyWebhookUrlChange.emit($event)"
           placeholder="https://discord.com/api/webhooks/... oder n8n-Webhook"
         />
@@ -71,6 +75,7 @@
           zBtn="secondary"
           size="sm"
           type="button"
+          [attr.aria-label]="taskNameForWebhook().trim() ? 'Testen: Alert-Webhook für ' + taskNameForWebhook().trim() : 'Testen: Alert-Webhook'"
           [loading]="testingWebhook()"
           [disabled]="!notifyWebhookUrl().trim() || testingWebhook()"
           (click)="onTestWebhook()"
@@ -87,6 +92,7 @@
           [id]="notifyOnId()"
           [name]="notifyOnName()"
           [ngModel]="notifyOn()"
+          [ngModelOptions]="{ standalone: true }"
           (ngModelChange)="notifyOnChange.emit($event)"
         >
           @for (opt of notifyOnOptions; track opt.value) {

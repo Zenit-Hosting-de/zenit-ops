@@ -32,6 +32,7 @@
             type="button"
             class="sa-pill"
             [class.sa-pill--active]="category() === 'all'"
+            [attr.aria-pressed]="category() === 'all'"
             (click)="categoryChange.emit('all')"
           >
             Alle ({{ templates().length }})
@@ -41,6 +42,7 @@
               type="button"
               class="sa-pill"
               [class.sa-pill--active]="category() === cat.id"
+              [attr.aria-pressed]="category() === cat.id"
               (click)="categoryChange.emit(cat.id)"
             >
               @if (cat.icon) {
@@ -123,6 +125,7 @@
                       size="sm"
                       type="button"
                       [loading]="installingTemplateId() === tpl.id"
+                      [attr.aria-label]="'Installieren: ' + tpl.title"
                       (click)="installTemplate.emit(tpl)"
                     >
                       <z-icon name="download" size="sm" />
@@ -132,6 +135,7 @@
                       zBtn="ghost"
                       size="sm"
                       type="button"
+                      [attr.aria-label]="'Konfigurieren: ' + tpl.title"
                       (click)="configureTemplate.emit(tpl)"
                     >
                       <z-icon name="tune" size="sm" />
@@ -142,6 +146,7 @@
                       zBtn="secondary"
                       size="sm"
                       type="button"
+                      [attr.aria-label]="'Konfigurieren: ' + tpl.title"
                       (click)="openAgentEditor.emit(tpl.id)"
                     >
                       <z-icon name="tune" size="sm" />
@@ -155,6 +160,7 @@
                   size="sm"
                   type="button"
                   [loading]="quickLaunchingId() === tpl.id"
+                  [attr.aria-label]="'Direkt starten: ' + tpl.title"
                   (click)="quickLaunch.emit(tpl)"
                 >
                   <z-icon name="bolt" size="sm" />

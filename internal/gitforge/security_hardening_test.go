@@ -122,11 +122,11 @@ func TestGitURLScopedExtraHeader_MatchingAndIsolation(t *testing.T) {
 	advCloneTestSeedBareRepo(t, projectRoot, "acme/app.git")
 
 	var (
-		mu              sync.Mutex
-		originAuths     []string
-		externalAuths   []string
-		redirectAuths   []string
-		externalServed  atomic.Int32
+		mu             sync.Mutex
+		originAuths    []string
+		externalAuths  []string
+		redirectAuths  []string
+		externalServed atomic.Int32
 	)
 	originHandler := advCloneTestNewSmartHTTPHandler(t, projectRoot, &originAuths, &mu)
 	originSrv := httptest.NewServer(originHandler)
@@ -349,9 +349,9 @@ func TestGitHubClient_MergePullRequest_DeleteBranch(t *testing.T) {
 	ctx := context.Background()
 
 	var (
-		merged      bool
-		deletedRef  string
-		delete422   bool
+		merged     bool
+		deletedRef string
+		delete422  bool
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -524,4 +524,3 @@ func TestRemoteURLSanitizationInForge(t *testing.T) {
 		t.Fatalf("unexpected sanitized SyncStatus RemoteURL: %q", syncSt.RemoteURL)
 	}
 }
-

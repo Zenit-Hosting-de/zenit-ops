@@ -1,0 +1,30 @@
+.gh-brief-panel {
+  border-left: 3px solid var(--success);
+}
+
+.gh-brief-body {
+  padding-top: var(--space-3);
+}
+
+.gh-head-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.gh-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.gh-wrap-code {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.gh-note {
+  margin: 0;
+}

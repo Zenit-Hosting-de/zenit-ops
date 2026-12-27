@@ -575,10 +575,11 @@ func (s *Store) HandleTerminalWS(w http.ResponseWriter, r *http.Request, hostID 
 	go pumpOut(stderr)
 
 	// Periodic SSH keepalive to detect dead connections and keep NAT/firewall mappings alive.
+	keepaliveInterval := sshKeepaliveInterval
 	keepaliveDone := make(chan struct{})
 	go func() {
 		defer close(keepaliveDone)
-		interval := sshKeepaliveInterval
+		interval := keepaliveInterval
 		if interval <= 0 {
 			return
 		}

@@ -1,0 +1,274 @@
+<div class="ops-page">
+  <z-page-header
+    title="Git Worktree Sandboxes"
+    sub="Parallele, vollständig isolierte Git-Arbeitsverzeichnisse für KI-Agenten — ohne den Main-Branch zu verschmutzen"
+  >
+    @if (state.selectedWorkspace()) {
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="loading()"
+        (click)="loadWorktrees()"
+      >
+        <z-icon name="refresh" size="sm" />
+        Aktualisieren
+      </button>
+      <button
+        zBtn="secondary"
+        size="sm"
+        type="button"
+        [loading]="pruning()"
+        [disabled]="loading()"
+        (click)="pruneWorktrees()"
+      >
+        <z-icon name="cleaning_services" size="sm" />
+        Prune
+      </button>
+    }
+  </z-page-header>
+
+  @if (!state.selectedWorkspace()) {
+    <z-empty-state title="Kein Projekt ausgewählt">
+      Wähle links ein Projekt aus oder richte zuerst einen Workspace ein, um isolierte Git Worktrees für parallele Agenten-Läufe zu verwalten.
+      <a zBtn="primary" routerLink="/setup" zEmptyAction>Projekt einrichten</a>
+    </z-empty-state>
+  } @else {
+    @let ws = state.selectedWorkspace()!;
+
+    <z-alert
+      status="info"
+      icon="account_tree"
+      title="Isolierte Agenten-Sandboxes über Git Worktrees"
+    >
+      Jedes Worktree teilt sich die Git-Historie deines Repositories, besitzt aber ein eigenes Arbeitsverzeichnis und einen eigenen Branch (z.&nbsp;B. <span class="z-mono">agent/feature-auth</span>). So können mehrere KI-Agenten parallel entwickeln, du prüfst den Diff in Ruhe und mergst erst bei grünem Ergebnis in den Haupt-Branch.
+    </z-alert>
+
+    @if (workspaceLayers().length > 0) {
+      <z-panel title="Ziel-Repository (Multi-Repo Layer)" headingLevel="2">
+        <div class="wt-layer-bar">
+          <div class="wt-layer-select">
+            <z-field label="Repository / Layer auswählen" for="wt-layer-select">
+              <z-select size="sm">
+                <select
+                  id="wt-layer-select"
+                  name="layerId"
+                  [ngModel]="selectedLayerId()"
+                  (ngModelChange)="onLayerChange($event)"
+                >
+                  <option value="">Workspace-Root ({{ ws.name }})</option>
+                  @for (layer of workspaceLayers(); track layer.id) {
+                    <option [value]="layer.id">
+                      {{ layer.name }}{{ layer.role ? ' (' + layer.role + ')' : '' }}
+                    </option>
+                  }
+                </select>
+              </z-select>
+            </z-field>
+          </div>
+          @if (repoPath()) {
+            <span class="mono-sm z-subtle">{{ repoPath() }}</span>
+          }
+        </div>
+      </z-panel>
+    }
+
+    <z-metrics>
+      <z-metric
+        label="Worktrees gesamt"
+        [value]="formatNumber(worktrees().length)"
+        [sub]="selectedLayerLabel()"
+      />
+      <z-metric
+        label="Zenit-verwaltete Sandboxes"
+        [value]="formatNumber(managedCount())"
+        sub="Isolierte Agent-Worktrees"
+      />
+      <z-metric
+        label="Worktrees mit Änderungen"
+        [value]="formatNumber(dirtyWorktreeCount())"
+        [sub]="dirtyWorktreeCount() > 0 ? 'Diff prüfbar' : 'Alle sauber'"
+      />
+    </z-metrics>
+
+    @if (errorMessage(); as err) {
+      <z-alert status="danger" icon="error" title="Worktree-Fehler" role="alert">
+        {{ err }}
+      </z-alert>
+    }
+
+    @if (launchedJob(); as launched) {
+      <z-alert
+        status="success"
+        icon="rocket_launch"
+        role="status"
+        aria-live="polite"
+        [title]="'Isolierter Agent im Worktree gestartet (' + launched.branch + ')'"
+      >
+        <div class="wt-stack-sm">
+          <span>
+            Job <span class="z-mono">{{ launched.job.id }}</span> läuft auf
+            <span class="z-mono">{{ launched.job.provider }}{{ launched.job.model ? ' · ' + launched.job.model : '' }}</span>
+            im Pfad <span class="z-mono">{{ launched.worktreePath }}</span>.
+          </span>
+          <div class="z-cluster">
+            <a zBtn="primary" size="sm" routerLink="/mission-control">
+              <z-icon name="terminal" size="sm" />
+              In Mission Control verfolgen
+            </a>
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="launchedJob.set(null)"
+            >
+              Hinweis schließen
+            </button>
+          </div>
+        </div>
+      </z-alert>
+    }
+
+    @if (lastMergeResult(); as mergeRes) {
+      <z-alert
+        [status]="mergeAlertStatus(mergeRes)"
+        [icon]="mergeAlertIcon(mergeRes)"
+        [title]="mergeAlertTitle(mergeRes)"
+        [attr.role]="mergeRes.isConflict ? 'alert' : 'status'"
+        [attr.aria-live]="mergeRes.isConflict ? null : 'polite'"
+      >
+        <div class="wt-stack-sm">
+          <div class="z-cluster">
+            @if (mergeRes.sourceBranch || mergeRes.targetBranch) {
+              <z-badge status="info">{{ mergeRes.sourceBranch || '—' }} → {{ mergeRes.targetBranch || 'main' }}</z-badge>
+            }
+            @if (mergeRes.strategy) {
+              <z-badge status="neutral">Strategie: {{ mergeRes.strategy }}</z-badge>
+            }
+            @if (mergeRes.commitSha) {
+              <z-badge status="neutral">Commit {{ shortSha(mergeRes.commitSha) }}</z-badge>
+            }
+            @if (mergeRes.worktreeDeleted) {
+              <z-badge status="success">Worktree entfernt</z-badge>
+            }
+            @if (mergeRes.branchDeleted) {
+              <z-badge status="success">Branch gelöscht</z-badge>
+            }
+          </div>
+          @if (mergeRes.errorDetail) {
+            <p class="body-sm wt-no-margin">{{ mergeRes.errorDetail }}</p>
+          }
+          @if (mergeRes.output) {
+            <pre class="ops-code-box mono-sm wt-wrap-pre">{{ mergeRes.output }}</pre>
+          }
+          <div class="z-cluster">
+            @if (mergeRes.isConflict) {
+              <a zBtn="primary" size="sm" routerLink="/git-client">
+                <z-icon name="build" size="sm" />
+                Konflikt im Git Studio lösen
+              </a>
+            }
+            <button
+              zBtn="ghost"
+              size="sm"
+              type="button"
+              (click)="lastMergeResult.set(null)"
+            >
+              Ausblenden
+            </button>
+          </div>
+        </div>
+      </z-alert>
+    }
+
+    <app-worktree-create-panel
+      [name]="createName()"
+      [branch]="createBranch()"
+      [baseRef]="createBaseRef()"
+      [existing]="createExisting()"
+      [creating]="creating()"
+      (nameChange)="createName.set($event)"
+      (branchChange)="createBranch.set($event)"
+      (baseRefChange)="createBaseRef.set($event)"
+      (existingChange)="createExisting.set($event)"
+      (createWorktree)="createWorktree()"
+    />
+
+    @if (loadingDiff() || activeDiff()) {
+      <app-worktree-diff-panel
+        [loading]="loadingDiff()"
+        [diff]="activeDiff()"
+        (copyDiff)="copyText($event, 'Worktree-Diff')"
+        (closeDiff)="closeDiff()"
+      />
+    }
+
+    <z-panel title="Aktive Git Worktrees" headingLevel="2">
+      <div class="z-cluster" zPanelActions>
+        @if (repoPath()) {
+          <span class="mono-sm z-subtle">{{ repoPath() }}</span>
+        }
+        <z-badge status="neutral">{{ worktrees().length }} Einträge</z-badge>
+      </div>
+
+      @if (loading() && worktrees().length === 0) {
+        <p class="body-sm z-muted wt-no-margin">Lade Git Worktrees für {{ ws.name }}…</p>
+      } @else if (worktrees().length === 0) {
+        <z-empty-state title="Keine Worktrees gefunden">
+          Für dieses Repository wurden keine Git Worktrees gemeldet. Prüfe, ob das Verzeichnis ein Git-Repository ist, oder lege oben dein erstes Sandbox-Worktree an.
+        </z-empty-state>
+      } @else {
+        <div class="wt-list">
+          @for (wt of worktrees(); track wt.path) {
+            <app-worktree-card
+              [worktree]="wt"
+              [mergeConfig]="getMergeConfig(wt.path)"
+              [agentOpen]="agentFormPath() === wt.path"
+              [agentForm]="agentFormState()"
+              [defaultProviderLabel]="defaultProviderLabel()"
+              [availableProviders]="availableProviders()"
+              [availableModels]="activeAgentModels()"
+              [launchingAgent]="launchingAgentPath() === wt.path"
+              [prOpen]="prFormPath() === wt.path"
+              [prForm]="prFormState()"
+              [creatingPr]="creatingPrPath() === wt.path"
+              [prError]="prError()"
+              [createdPr]="createdPrs()[wt.path] ?? null"
+              [loadingDiff]="loadingDiffPath() === wt.path"
+              [merging]="mergingBranch() === wt.branch"
+              [locking]="lockingPath() === wt.path"
+              [lockDisabled]="lockingPath() !== '' && lockingPath() !== wt.path"
+              [removing]="removingPath() === wt.path"
+              [forceRemove]="isForceRemove(wt.path)"
+              [removeDeleteBranch]="isRemoveDeleteBranch(wt.path)"
+              (copyPath)="copyText(wt.path, 'Worktree-Pfad')"
+              (openDiff)="openDiff(wt)"
+              (toggleAgentForm)="toggleAgentForm(wt)"
+              (closeAgentForm)="closeAgentForm()"
+              (agentPromptChange)="agentPrompt.set($event)"
+              (agentProviderChange)="onAgentProviderChange($event)"
+              (agentModelChange)="agentModel.set($event)"
+              (agentEffortChange)="agentEffort.set($event)"
+              (launchAgent)="launchAgent(wt)"
+              (togglePrForm)="togglePrForm(wt)"
+              (closePrForm)="closePrForm()"
+              (prTitleChange)="prTitle.set($event)"
+              (prBodyChange)="prBody.set($event)"
+              (prDraftChange)="prDraft.set($event)"
+              (createPr)="createWorktreePr(wt)"
+              (dismissCreatedPr)="dismissCreatedPr(wt.path)"
+              (mergeStrategyChange)="setMergeStrategy(wt.path, $event)"
+              (mergeDeleteAfterChange)="setMergeDeleteAfter(wt.path, $event)"
+              (mergeDeleteBranchChange)="setMergeDeleteBranch(wt.path, $event)"
+              (mergeWorktree)="mergeWorktree(wt)"
+              (toggleLock)="toggleWorktreeLock(wt)"
+              (forceRemoveChange)="setForceRemove(wt.path, $event)"
+              (removeDeleteBranchChange)="setRemoveDeleteBranch(wt.path, $event)"
+              (removeWorktree)="removeWorktree(wt)"
+            />
+          }
+        </div>
+      }
+    </z-panel>
+  }
+</div>

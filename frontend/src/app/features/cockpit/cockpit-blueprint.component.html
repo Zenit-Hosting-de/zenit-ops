@@ -52,7 +52,7 @@
         </div>
 
         @if (blueprintExportError(); as expErr) {
-          <z-alert status="danger" title="Export fehlgeschlagen" icon="error">
+          <z-alert status="danger" title="Export fehlgeschlagen" icon="error" role="alert">
             {{ expErr }}
           </z-alert>
         }
@@ -66,7 +66,7 @@
           </div>
 
           @if (eb.redactedNotes && eb.redactedNotes.length > 0) {
-            <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield">
+            <z-alert status="info" title="Automatisch geschwärzte / ausgeschlossene Daten" icon="shield" aria-live="polite">
               <ul class="cp-blueprint-notes body-sm">
                 @for (note of eb.redactedNotes; track $index) {
                   <li>{{ note }}</li>
@@ -184,7 +184,7 @@
         </div>
 
         @if (blueprintImportError(); as impErr) {
-          <z-alert status="danger" title="Import-Fehler" icon="error">
+          <z-alert status="danger" title="Import-Fehler" icon="error" role="alert">
             {{ impErr }}
           </z-alert>
         }

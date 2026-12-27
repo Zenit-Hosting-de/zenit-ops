@@ -124,4 +124,3 @@ func TestEnsureWorktreeAndReviewDiff(t *testing.T) {
 		t.Fatalf("expected worktree directory to be removed")
 	}
 }
-

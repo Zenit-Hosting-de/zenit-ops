@@ -1,5 +1,5 @@
 @if (eventDrivenCount() > 0) {
-  <div class="auto-event-sim" aria-label="Event-Trigger Simulator">
+  <div class="auto-event-sim" role="group" aria-label="Event-Trigger Simulator">
     <div class="z-cluster">
       <z-icon name="bolt" size="sm" />
       <span class="title-sm">Event-Trigger testen (n8n-Simulator)</span>
@@ -34,7 +34,7 @@
 }
 
 @if (workflowChains().length > 0) {
-  <div class="auto-canvas" aria-label="Visuelle Workflow-Ketten">
+  <div class="auto-canvas" role="group" aria-label="Visuelle Workflow-Ketten">
     <div class="z-cluster auto-canvas-head">
       <div class="z-cluster">
         <z-icon name="account_tree" size="sm" />
@@ -80,6 +80,7 @@
           zBtn="ghost"
           size="sm"
           type="button"
+          [attr.aria-label]="'Flow starten: ' + chain.root.name"
           [loading]="runningId() === chain.root.id"
           [disabled]="runningId() === chain.root.id || chain.root.lastStatus === 'running'"
           (click)="runChain.emit(chain.root)"

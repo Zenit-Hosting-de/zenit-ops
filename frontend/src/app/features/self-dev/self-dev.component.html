@@ -47,7 +47,7 @@
       </div>
     </z-panel>
   } @else if (loadError() && !status()) {
-    <z-alert status="danger" icon="error" title="Self-Dev-Status konnte nicht geladen werden">
+    <z-alert status="danger" role="alert" icon="error" title="Self-Dev-Status konnte nicht geladen werden">
       {{ loadError() }}
       <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refreshStatus(false)">
         Erneut versuchen
@@ -55,7 +55,7 @@
     </z-alert>
   } @else if (status(); as s) {
     @if (loadError()) {
-      <z-alert status="warning" icon="warning" title="Letzte Aktualisierung fehlgeschlagen">
+      <z-alert status="warning" role="status" aria-live="polite" icon="warning" title="Letzte Aktualisierung fehlgeschlagen">
         {{ loadError() }}
         <button zAlertAction zBtn="secondary" size="sm" type="button" (click)="refreshStatus(false)">
           Erneut laden
@@ -95,14 +95,19 @@
       @if (restartBannerActive()) {
         <z-alert
           status="info"
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
           icon="restart_alt"
           [title]="'Neustart auf :' + (s.prod.port || 3333) + ' geplant — neue Binary übernimmt'"
         >
           Die aktualisierte Zenit-Ops-Binary wurde installiert und ein sicherer Daemon-Neustart
           ausgelöst.
           @if (reconnectSecondsLeft() > 0) {
-            Automatische Aktualisierung in
-            <strong class="z-mono">{{ reconnectSecondsLeft() }} s</strong>.
+            <span aria-live="off">
+              Automatische Aktualisierung in
+              <strong class="z-mono">{{ reconnectSecondsLeft() }} s</strong>.
+            </span>
           } @else {
             Prüfe Verbindung oder lade die Oberfläche neu, sobald die neue Instanz antwortet.
           }
@@ -123,6 +128,8 @@
       @if (readyToPromoteRun(); as readyRun) {
         <z-alert
           status="success"
+          role="status"
+          aria-live="polite"
           icon="verified"
           title="Alle Compiler- &amp; Qualitäts-Gates grün — bereit für sicheres Self-Promote"
         >

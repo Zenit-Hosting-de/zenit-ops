@@ -1,0 +1,215 @@
+<z-panel title="Commit-Composer">
+  <div class="z-cluster" zPanelActions>
+    <button
+      zBtn="secondary"
+      size="sm"
+      type="button"
+      [loading]="scanningDiff()"
+      [disabled]="!workspaceId() || !(status()?.isGitRepo ?? true)"
+      (click)="runSecurityDiffScan()"
+    >
+      <z-icon name="security" size="sm" />
+      Security &amp; Diff-Scan
+    </button>
+  </div>
+
+  <form class="gcc-composer" (ngSubmit)="submitCommit(false)" (keydown)="onComposerKeydown($event)">
+    @if (scanError()) {
+      <z-alert status="danger" role="alert" title="Security &amp; Diff-Scan fehlgeschlagen" icon="error">
+        {{ scanError() }}
+      </z-alert>
+    }
+
+    @if (scanReport(); as rep) {
+      <div class="gcc-scan-box" role="region" aria-label="Security und Diff-Scan Ergebnis">
+        <div class="gcc-scan-head">
+          <div class="z-cluster">
+            <z-badge
+              [status]="rep.criticalCount > 0 ? 'danger' : rep.warningCount > 0 ? 'warning' : 'success'"
+              [dot]="true"
+            >
+              @if (rep.criticalCount > 0) {
+                {{ rep.criticalCount }} kritisch
+              } @else if (rep.warningCount > 0) {
+                {{ rep.warningCount }} Warnung(en)
+              } @else {
+                Sicher zum Committen
+              }
+            </z-badge>
+            <z-badge status="neutral">Staged: {{ rep.changedFiles }} Datei(en)</z-badge>
+            <span class="mono-sm gcc-stat-add">+{{ rep.additions }}</span>
+            <span class="mono-sm gcc-stat-del">-{{ rep.deletions }}</span>
+            @if (rep.warningCount > 0 && rep.criticalCount > 0) {
+              <z-badge status="warning">{{ rep.warningCount }} Warnungen</z-badge>
+            }
+            @if (rep.infoCount > 0) {
+              <z-badge status="info">{{ rep.infoCount }} Info</z-badge>
+            }
+          </div>
+
+          <div class="z-cluster">
+            @if (rep.suggestedCommit) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                type="button"
+                (click)="applySuggestedCommit(rep.suggestedCommit)"
+              >
+                <z-icon name="auto_awesome" size="sm" />
+                Vorschlag übernehmen
+              </button>
+            }
+            <button
+              zBtn="ghost"
+              size="sm"
+              [iconOnly]="true"
+              type="button"
+              title="Scan-Bericht schließen"
+              aria-label="Scan-Bericht schließen"
+              (click)="clearScanReport()"
+            >
+              <z-icon name="close" size="sm" />
+            </button>
+          </div>
+        </div>
+
+        @if (rep.findings.length > 0) {
+          <div class="gcc-finding-list">
+            @for (finding of rep.findings; track $index) {
+              <div
+                class="gcc-finding-row"
+                [class.gcc-finding-row--critical]="finding.severity === 'critical'"
+                [class.gcc-finding-row--warning]="finding.severity === 'warning'"
+              >
+                <div class="z-cluster">
+                  <z-badge [status]="findingBadgeStatus(finding)">
+                    {{ finding.severity.toUpperCase() }}
+                  </z-badge>
+                  <z-badge status="neutral">{{ finding.category }}</z-badge>
+                  <span class="mono-sm">
+                    {{ finding.file }}{{ finding.line ? ':' + finding.line : '' }}
+                  </span>
+                </div>
+                <span class="body-sm">{{ finding.message }}</span>
+                @if (finding.snippet) {
+                  <code class="gcc-snippet mono-sm">{{ finding.snippet }}</code>
+                }
+              </div>
+            }
+          </div>
+        } @else {
+          <p class="caption z-muted gcc-scan-empty">
+            Keine Secrets, Debug-Reste oder geschützten Dateien im gestagten Diff gefunden.
+          </p>
+        }
+      </div>
+    }
+
+    <div class="gcc-subject-bar">
+      <div class="gcc-prefix-chips" role="group" aria-label="Conventional Commit Präfixe">
+        @for (prefix of conventionalPrefixes; track prefix) {
+          <button
+            type="button"
+            class="gcc-prefix-chip mono-sm"
+            [class.gcc-prefix-chip--active]="activeConventionalPrefix() === prefix"
+            [attr.aria-pressed]="activeConventionalPrefix() === prefix"
+            (click)="applyConventionalPrefix(prefix)"
+          >
+            {{ prefix }}
+          </button>
+        }
+      </div>
+
+      <span
+        class="gcc-char-count mono-sm"
+        [class.gcc-char-count--warning]="subjectLength() > 50 && subjectLength() <= 72"
+        [class.gcc-char-count--danger]="subjectLength() > 72"
+        [title]="subjectCounterTitle()"
+        aria-live="polite"
+      >
+        {{ subjectLength() }} / 72
+      </span>
+    </div>
+
+    <z-field label="Commit-Betreff (Subject)" for="git-commit-subject" [hint]="commitHint()">
+      <input
+        #subjectInput
+        zInput
+        id="git-commit-subject"
+        name="commitSubject"
+        type="text"
+        placeholder="z. B. feat: neues Feature implementiert"
+        [ngModel]="commitSubject()"
+        (ngModelChange)="commitSubject.set($event)"
+      />
+    </z-field>
+
+    <z-field label="Beschreibung (Body, optional)" for="git-commit-body">
+      <textarea
+        zInput
+        id="git-commit-body"
+        name="commitBody"
+        class="gcc-textarea"
+        rows="4"
+        placeholder="Optionale Details, Kontext oder Breaking Changes …"
+        [ngModel]="commitBody()"
+        (ngModelChange)="commitBody.set($event)"
+      ></textarea>
+    </z-field>
+
+    <div class="gcc-checks" role="group" aria-label="Commit-Optionen">
+      <z-checkbox [checked]="commitAmend()" (checkedChange)="onAmendToggle($event)">
+        Letzten Commit ändern (--amend)
+      </z-checkbox>
+
+      <z-checkbox [checked]="commitStageAll()" (checkedChange)="commitStageAll.set($event)">
+        Alle Änderungen automatisch stagen
+      </z-checkbox>
+
+      <z-checkbox [checked]="useTokenHttps()" (checkedChange)="useTokenHttpsChange.emit($event)">
+        Token-Auth über HTTPS erzwingen
+      </z-checkbox>
+    </div>
+
+    <div class="z-cluster">
+      <button
+        zBtn="secondary"
+        type="submit"
+        title="Commit (Strg+Enter / Cmd+Enter)"
+        [loading]="committing()"
+        [disabled]="!canCommit() || committingAndPushing()"
+      >
+        <z-icon name="check_circle" size="sm" />
+        Commit
+      </button>
+
+      <button
+        zBtn="primary"
+        type="button"
+        title="Commit & Push (Strg+Shift+Enter / Cmd+Shift+Enter)"
+        [loading]="committingAndPushing()"
+        [disabled]="!canCommit() || committing()"
+        (click)="submitCommit(true)"
+      >
+        <z-icon name="upload" size="sm" />
+        Commit &amp; Push (Token)
+      </button>
+
+      <button
+        zBtn="ghost"
+        size="sm"
+        type="button"
+        [loading]="scanningDiff()"
+        [disabled]="!workspaceId() || !(status()?.isGitRepo ?? true)"
+        (click)="runSecurityDiffScan()"
+      >
+        <z-icon name="shield" size="sm" />
+        Staged prüfen
+      </button>
+    </div>
+
+    <span class="caption gcc-shortcut-hint">
+      Strg+Enter: Commit · Strg+Shift+Enter: Commit &amp; Push
+    </span>
+  </form>
+</z-panel>

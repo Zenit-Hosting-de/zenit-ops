@@ -77,6 +77,8 @@
   @if (status() && !status()!.available) {
     <z-alert
       status="warning"
+      role="status"
+      aria-live="polite"
       title="Kein Chromium-, Chrome- oder Edge-Browser gefunden"
       icon="warning"
     >
@@ -98,7 +100,7 @@
   }
 
   @if (statusError(); as sErr) {
-    <z-alert status="danger" title="Browser-Backend nicht erreichbar" icon="error">
+    <z-alert status="danger" role="alert" title="Browser-Backend nicht erreichbar" icon="error">
       {{ sErr }}
     </z-alert>
   }

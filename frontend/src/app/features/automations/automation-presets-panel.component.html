@@ -24,6 +24,7 @@
             [zBtn]="installed ? 'secondary' : 'primary'"
             size="sm"
             type="button"
+            [attr.aria-label]="(installed ? 'Erneut anlegen: ' : 'Schnell aktivieren: ') + preset.name"
             [loading]="creatingPresetId() === preset.id"
             [disabled]="creatingPresetId() !== ''"
             (click)="activate.emit(preset)"

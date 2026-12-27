@@ -1,0 +1,97 @@
+<z-panel title="Erkannte CLI-Agenten &amp; Modelle" headingLevel="2">
+  <div class="z-cluster" zPanelActions>
+    <button zBtn="ghost" size="sm" [loading]="scanning()" (click)="rescanRequested.emit()">
+      <z-icon name="refresh" size="sm" />
+      Modelle neu scannen
+    </button>
+  </div>
+
+  <div class="z-stack">
+    <div class="ops-provider-grid">
+      @for (p of providers(); track p.id) {
+        <article
+          class="ops-provider-card"
+          [class.ops-provider-card--active]="activeProvider() === p.id"
+        >
+          <div class="ops-provider-card__head">
+            <div>
+              <div class="z-cluster">
+                <span class="title-sm">{{ p.name }}</span>
+                @if (p.found) {
+                  <z-badge status="success" [dot]="true">Verfügbar</z-badge>
+                } @else {
+                  <z-badge status="neutral" [dot]="true">Nicht gefunden</z-badge>
+                }
+                @if (activeProvider() === p.id) {
+                  <z-badge status="info">Aktiv</z-badge>
+                }
+              </div>
+              <div class="caption z-mono z-subtle">
+                {{ p.binary || '—' }}
+                @if (p.version) {
+                  · {{ p.version }}
+                }
+              </div>
+            </div>
+
+            @if (activeProvider() !== p.id) {
+              <button
+                zBtn="ghost"
+                size="sm"
+                [attr.aria-label]="'Auswählen: ' + p.name"
+                (click)="providerSelected.emit(p.id)"
+              >
+                Auswählen
+              </button>
+            }
+          </div>
+
+          @if (p.error && !p.found) {
+            <p class="caption z-muted ops-text-reset">{{ p.error }}</p>
+          }
+
+          @if (p.flags && p.flags.length > 0) {
+            <div class="caption z-mono z-subtle">
+              Flags: {{ p.flags.slice(0, 6).join(' ') }}
+            </div>
+          }
+
+          @if (p.models && p.models.length > 0) {
+            <div class="ops-provider-models">
+              <div class="caption z-muted">Verfügbare Modelle ({{ p.models.length }})</div>
+              @for (m of p.models; track m.id) {
+                <div class="ops-model-row">
+                  <div class="ops-model-row__head">
+                    <div class="z-cluster">
+                      <span class="body-sm">{{ m.label }}</span>
+                      <span class="caption z-mono z-subtle">{{ m.id }}</span>
+                    </div>
+                    <div class="z-cluster">
+                      @if (m.tier) {
+                        <z-badge [status]="modelTierStatus(m.tier)">{{ modelTierLabel(m.tier) }}</z-badge>
+                      }
+                      @if (isModelDiscovered(m)) {
+                        <z-badge status="success" [dot]="true">Live</z-badge>
+                      }
+                    </div>
+                  </div>
+                  @if (m.description) {
+                    <p class="caption z-muted ops-text-reset">{{ m.description }}</p>
+                  }
+                </div>
+              }
+            </div>
+          }
+        </article>
+      }
+    </div>
+
+    <p class="caption z-muted ops-text-reset">
+      Schnell-Installation fehlender CLIs:
+      <strong>Antigravity:</strong> <span class="z-mono">agy</span> ·
+      <strong>Claude Code:</strong> <span class="z-mono">npm i -g &#64;anthropic-ai/claude-code</span> ·
+      <strong>Codex CLI:</strong> <span class="z-mono">npm i -g &#64;openai/codex</span> ·
+      <strong>Gemini CLI:</strong> <span class="z-mono">npm i -g &#64;google/gemini-cli</span>
+    </p>
+  </div>
+</z-panel>

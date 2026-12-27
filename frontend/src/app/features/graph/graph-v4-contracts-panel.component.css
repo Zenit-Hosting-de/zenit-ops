@@ -1,0 +1,67 @@
+.gv4-muted-p {
+  margin: 0;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.gv4-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  word-break: break-word;
+}
+
+.gv4-link-btn:hover {
+  color: var(--accent-text);
+}
+
+.gv4-danger-box {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--danger);
+  border-left: 3px solid var(--danger);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.gv4-warning-box {
+  display: grid;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface-raised);
+  border: 1px solid var(--warning);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--radius-md);
+  min-width: 0;
+}
+
+.gv4-search-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.gv4-search-field {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.gv4-cell-stack {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.gv4-mono-break {
+  word-break: break-word;
+}

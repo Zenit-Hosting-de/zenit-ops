@@ -519,5 +519,3 @@ func TestLimitedBufferCap(t *testing.T) {
 		t.Fatalf("unexpected limitedBuffer state: truncated=%v content=%q", lb.truncated, lb.String())
 	}
 }
-
-
