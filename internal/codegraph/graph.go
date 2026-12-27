@@ -590,7 +590,12 @@ func WriteArtifacts(rootPath string, g *CodeGraphSummary) (graphPath, reportPath
 	if config.IsProtectedPath(dir) {
 		return "", "", config.ErrProtectedPath
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	root, err := os.OpenRoot(cleanRoot)
+	if err != nil {
+		return "", "", fmt.Errorf("open root %s: %w", cleanRoot, err)
+	}
+	defer root.Close()
+	if err := root.Mkdir(graphDirName, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
 		return "", "", fmt.Errorf("create %s: %w", graphDirName, err)
 	}
 
@@ -745,8 +750,8 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 		}
 	}
 
-	selected := make(map[string]GraphNode, maxNodes)
-	selectedOrder := make([]string, 0, maxNodes)
+	selected := make(map[string]GraphNode)
+	var selectedOrder []string
 
 	// Keep space for 1-hop expansion when direct matches are fewer than maxNodes,
 	// or reserve up to ~40% of slots for neighbors when direct matches overflow maxNodes.
@@ -754,7 +759,7 @@ func Query(g *CodeGraphSummary, query string, maxNodes int) GraphQueryResult {
 	if len(directNodes) > maxNodes && maxNodes >= 5 {
 		directCap = max(3, (maxNodes*6)/10)
 	}
-	directSet := make(map[string]bool, directCap)
+	directSet := make(map[string]bool)
 	for i := 0; i < len(directNodes) && len(selectedOrder) < directCap; i++ {
 		n := directNodes[i]
 		if _, exists := selected[n.ID]; exists {

@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -355,13 +356,9 @@ func (s *Store) ImportKeyWithPassphrase(name, rawPrivateKey, existingPath, passp
 		privBytes = []byte(rawPrivateKey + "\n")
 		managed = true
 	} else {
-		resolved, err := resolveExistingKeyPath(existingPath)
+		resolved, raw, err := readExistingKeyFile(existingPath)
 		if err != nil {
 			return SSHKey{}, err
-		}
-		raw, err := fsutil.ReadFileInRoot(filepath.Dir(resolved), filepath.Base(resolved), maxSSHKeyImportBytes)
-		if err != nil {
-			return SSHKey{}, fmt.Errorf("read key file %s: %w", resolved, err)
 		}
 		privBytes = raw
 		finalPath = resolved
@@ -584,36 +581,49 @@ func expandKeyPath(rawPath string) string {
 	return p
 }
 
-func resolveExistingKeyPath(existingPath string) (string, error) {
+func readExistingKeyFile(existingPath string) (string, []byte, error) {
 	trimmed := strings.TrimSpace(existingPath)
 	if trimmed == "" {
-		return "", errors.New("SSH key path must not be empty")
+		return "", nil, errors.New("SSH key path must not be empty")
 	}
 	if strings.ContainsRune(trimmed, 0) {
-		return "", errors.New("SSH key path must not contain NUL bytes")
+		return "", nil, errors.New("SSH key path must not contain NUL bytes")
 	}
 	for _, seg := range strings.Split(filepath.ToSlash(trimmed), "/") {
 		if seg == ".." {
-			return "", fmt.Errorf("SSH key path must not contain traversal segments: %q", existingPath)
+			return "", nil, fmt.Errorf("SSH key path must not contain traversal segments: %q", existingPath)
 		}
 	}
 	expanded := expandKeyPath(trimmed)
 	abs, err := filepath.Abs(expanded)
 	if err != nil {
-		return "", fmt.Errorf("resolve key path %q: %w", existingPath, err)
+		return "", nil, fmt.Errorf("resolve key path %q: %w", existingPath, err)
 	}
 	resolved := filepath.Clean(abs)
-	info, err := os.Stat(resolved)
+	f, err := os.OpenInRoot(filepath.Dir(resolved), filepath.Base(resolved))
 	if err != nil {
-		return "", fmt.Errorf("stat key file %s: %w", resolved, err)
+		return "", nil, fmt.Errorf("open key file %s: %w", resolved, err)
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return "", nil, fmt.Errorf("stat key file %s: %w", resolved, err)
 	}
 	if !info.Mode().IsRegular() {
-		return "", fmt.Errorf("SSH key path %s is not a regular file", resolved)
+		return "", nil, fmt.Errorf("SSH key path %s is not a regular file", resolved)
 	}
 	if info.Size() > maxSSHKeyImportBytes {
-		return "", fmt.Errorf("SSH key file %s exceeds max size (%d bytes)", resolved, maxSSHKeyImportBytes)
+		return "", nil, fmt.Errorf("SSH key file %s exceeds max size (%d bytes)", resolved, maxSSHKeyImportBytes)
 	}
-	return resolved, nil
+	raw, err := io.ReadAll(io.LimitReader(f, maxSSHKeyImportBytes+1))
+	if err != nil {
+		return "", nil, fmt.Errorf("read key file %s: %w", resolved, err)
+	}
+	if int64(len(raw)) > maxSSHKeyImportBytes {
+		return "", nil, fmt.Errorf("SSH key file %s exceeds max size (%d bytes)", resolved, maxSSHKeyImportBytes)
+	}
+	return resolved, raw, nil
 }
 
 func sanitizeKeyName(s string) string {

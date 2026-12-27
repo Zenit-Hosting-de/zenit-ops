@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"os"
 	"os/exec"
@@ -146,15 +147,15 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 		stacks = append(stacks, s)
 	}
 
-	if fileExists(filepath.Join(repoPath, "go.mod")) {
+	if fileExistsInRoot(repoPath, "go.mod") {
 		addStack("Go")
 		addCheck("Go Vet", "go vet ./...")
 		addCheck("Go Test", "go test ./...")
 	}
 
 	// Root package.json (Node/TS or Angular)
-	if fileExists(filepath.Join(repoPath, "package.json")) {
-		isAngular := fileExists(filepath.Join(repoPath, "angular.json"))
+	if fileExistsInRoot(repoPath, "package.json") {
+		isAngular := fileExistsInRoot(repoPath, "angular.json")
 		stackLabel := "Node/TS"
 		namePrefix := "Node"
 		if isAngular {
@@ -167,7 +168,7 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 
 	// Scan nested frontend/, web/, and apps/* subdirectories even when go.mod is absent.
 	for _, nested := range discoverNestedJSDirs(repoPath) {
-		isAngular := fileExists(filepath.Join(nested.absDir, "angular.json"))
+		isAngular := fileExistsInRoot(nested.absDir, "angular.json")
 		stackLabel := "Node/TS"
 		if isAngular {
 			stackLabel = "Angular"
@@ -176,7 +177,7 @@ func DetectChecks(repoPath, postHook string) (string, []PlannedCheck) {
 		detectJSChecks(repoPath, nested.absDir, nested.relSlash, nested.namePrefix, isAngular, addCheck)
 	}
 
-	if fileExists(filepath.Join(repoPath, "Cargo.toml")) {
+	if fileExistsInRoot(repoPath, "Cargo.toml") {
 		addStack("Rust")
 		addCheck("Cargo Test", "cargo test")
 	}
@@ -242,7 +243,7 @@ func discoverNestedJSDirs(repoPath string) []nestedJSDir {
 		{dir: "web", prefix: "Web"},
 	} {
 		absDir := filepath.Join(repoPath, fixed.dir)
-		if fileExists(filepath.Join(absDir, "package.json")) {
+		if fileExistsInRoot(absDir, "package.json") {
 			out = append(out, nestedJSDir{
 				absDir:     absDir,
 				relSlash:   fixed.dir,
@@ -251,28 +252,32 @@ func discoverNestedJSDirs(repoPath string) []nestedJSDir {
 		}
 	}
 
-	appsDir := filepath.Join(repoPath, "apps")
-	if entries, err := os.ReadDir(appsDir); err == nil {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
+	if root, err := os.OpenRoot(repoPath); err == nil {
+		entries, rdErr := fs.ReadDir(root.FS(), "apps")
+		_ = root.Close()
+		if rdErr == nil {
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				name := e.Name()
+				if strings.HasPrefix(name, ".") || name == "node_modules" {
+					continue
+				}
+				names = append(names, name)
 			}
-			name := e.Name()
-			if strings.HasPrefix(name, ".") || name == "node_modules" {
-				continue
-			}
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		for _, name := range names {
-			absDir := filepath.Join(appsDir, name)
-			if fileExists(filepath.Join(absDir, "package.json")) {
-				out = append(out, nestedJSDir{
-					absDir:     absDir,
-					relSlash:   "apps/" + name,
-					namePrefix: "App (" + name + ")",
-				})
+			sort.Strings(names)
+			appsDir := filepath.Join(repoPath, "apps")
+			for _, name := range names {
+				absDir := filepath.Join(appsDir, name)
+				if fileExistsInRoot(absDir, "package.json") {
+					out = append(out, nestedJSDir{
+						absDir:     absDir,
+						relSlash:   "apps/" + name,
+						namePrefix: "App (" + name + ")",
+					})
+				}
 			}
 		}
 	}
@@ -286,13 +291,13 @@ func detectJSPackageManager(repoPath, pkgDir string) string {
 	}
 	for _, dir := range dirsToCheck {
 		switch {
-		case fileExists(filepath.Join(dir, "pnpm-lock.yaml")):
+		case fileExistsInRoot(dir, "pnpm-lock.yaml"):
 			return "pnpm"
-		case fileExists(filepath.Join(dir, "yarn.lock")):
+		case fileExistsInRoot(dir, "yarn.lock"):
 			return "yarn"
-		case fileExists(filepath.Join(dir, "bun.lockb")) || fileExists(filepath.Join(dir, "bun.lock")):
+		case fileExistsInRoot(dir, "bun.lockb") || fileExistsInRoot(dir, "bun.lock"):
 			return "bun"
-		case fileExists(filepath.Join(dir, "package-lock.json")):
+		case fileExistsInRoot(dir, "package-lock.json"):
 			return "npm"
 		}
 	}
@@ -343,12 +348,11 @@ func detectJSChecks(repoPath, pkgDir, subdir, namePrefix string, isAngular bool,
 }
 
 func detectPythonChecks(repoPath string, addCheck func(name, command string)) bool {
-	pyprojectPath := filepath.Join(repoPath, "pyproject.toml")
-	hasPyproject := fileExists(pyprojectPath)
-	hasPytestIni := fileExists(filepath.Join(repoPath, "pytest.ini"))
-	hasUVLock := fileExists(filepath.Join(repoPath, "uv.lock"))
-	hasPoetryLock := fileExists(filepath.Join(repoPath, "poetry.lock"))
-	hasRuffToml := fileExists(filepath.Join(repoPath, "ruff.toml")) || fileExists(filepath.Join(repoPath, ".ruff.toml"))
+	hasPyproject := fileExistsInRoot(repoPath, "pyproject.toml")
+	hasPytestIni := fileExistsInRoot(repoPath, "pytest.ini")
+	hasUVLock := fileExistsInRoot(repoPath, "uv.lock")
+	hasPoetryLock := fileExistsInRoot(repoPath, "poetry.lock")
+	hasRuffToml := fileExistsInRoot(repoPath, "ruff.toml") || fileExistsInRoot(repoPath, ".ruff.toml")
 
 	venvPytest := findVenvBinary(repoPath, "pytest")
 	venvRuff := findVenvBinary(repoPath, "ruff")
@@ -404,7 +408,7 @@ func findVenvBinary(repoPath, tool string) string {
 		filepath.Join("venv", "Scripts", tool+".exe"),
 	}
 	for _, rel := range candidates {
-		if fileExists(filepath.Join(repoPath, rel)) {
+		if fileExistsInRoot(repoPath, rel) {
 			return filepath.ToSlash(rel)
 		}
 	}
@@ -923,8 +927,13 @@ func normalizeCommandKey(cmd string) string {
 	return strings.Join(strings.Fields(cmd), " ")
 }
 
-func fileExists(path string) bool {
-	info, err := os.Stat(path)
+func fileExistsInRoot(baseDir, relPath string) bool {
+	f, err := os.OpenInRoot(baseDir, relPath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	return err == nil && !info.IsDir()
 }
 
