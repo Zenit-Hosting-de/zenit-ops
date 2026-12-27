@@ -4,6 +4,7 @@ import {
   computed,
   effect,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -111,8 +112,12 @@ export class SubagentsEditorTabComponent {
     });
   }
 
+  private readonly localDraft = linkedSignal(() => this.draft());
+
   patchDraft(patch: Partial<SubagentEditorDraft>): void {
-    this.draftChange.emit({ ...this.draft(), ...patch });
+    const next = { ...this.localDraft(), ...patch };
+    this.localDraft.set(next);
+    this.draftChange.emit(next);
   }
 
   onAccessChange(access: string): void {

@@ -768,9 +768,24 @@ describe('ServicesEnvHygieneTabComponent', () => {
       }
 
       expect(onDraftChange).toHaveBeenNthCalledWith(1, { ...customDraft, key: 'API_TOKEN' });
-      expect(onDraftChange).toHaveBeenNthCalledWith(2, { ...customDraft, value: 'next-val' });
-      expect(onDraftChange).toHaveBeenNthCalledWith(3, { ...customDraft, targetFile: '.env.local' });
-      expect(onDraftChange).toHaveBeenNthCalledWith(4, { ...customDraft, layerId: 'backend' });
+      expect(onDraftChange).toHaveBeenNthCalledWith(2, {
+        ...customDraft,
+        key: 'API_TOKEN',
+        value: 'next-val',
+      });
+      expect(onDraftChange).toHaveBeenNthCalledWith(3, {
+        ...customDraft,
+        key: 'API_TOKEN',
+        value: 'next-val',
+        targetFile: '.env.local',
+      });
+      expect(onDraftChange).toHaveBeenNthCalledWith(4, {
+        ...customDraft,
+        key: 'API_TOKEN',
+        value: 'next-val',
+        targetFile: '.env.local',
+        layerId: 'backend',
+      });
       expect(customDraft.key).toBe('PUBLIC_URL');
 
       const saveBtn = editor ? findButton(editor, 'Lokal speichern') : undefined;

@@ -252,11 +252,14 @@ export class GraphV3StudioComponent {
     layer: string,
     force: boolean,
   ): Promise<void> {
-    if (view === 'guard' && (force || !this.guardReport())) {
+    if (view === 'guard' && (force || (!this.guardReport() && !this.loadingGuard()))) {
       await this.loadArchGuard(wsId, layer);
-    } else if (view === 'communities' && (force || !this.communityReport())) {
+    } else if (
+      view === 'communities' &&
+      (force || (!this.communityReport() && !this.loadingCommunities()))
+    ) {
       await this.loadCommunities(wsId, layer);
-    } else if (view === 'history' && (force || !this.historyReport())) {
+    } else if (view === 'history' && (force || (!this.historyReport() && !this.loadingHistory()))) {
       await this.loadHistory(wsId, layer);
     }
   }

@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
@@ -130,8 +130,12 @@ export class ServicesDevstackTabComponent {
     return this.serviceList().find((s) => s.spec.id === id) ?? null;
   });
 
+  private readonly localCustomFormDraft = linkedSignal(() => this.customFormDraft());
+
   updateDraft(patch: Partial<CustomServiceFormDraft>): void {
-    this.customFormDraftChange.emit({ ...this.customFormDraft(), ...patch });
+    const next = { ...this.localCustomFormDraft(), ...patch };
+    this.localCustomFormDraft.set(next);
+    this.customFormDraftChange.emit(next);
   }
 
   onNumericDraftChange(field: 'port' | 'maxRestarts', value: string | number | null): void {
@@ -145,7 +149,7 @@ export class ServicesDevstackTabComponent {
   }
 
   appendDependsOn(serviceId: string): void {
-    const existing = parseCsv(this.customFormDraft().dependsOn);
+    const existing = parseCsv(this.localCustomFormDraft().dependsOn);
     if (!existing.includes(serviceId)) {
       this.updateDraft({ dependsOn: [...existing, serviceId].join(', ') });
     }

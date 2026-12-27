@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
@@ -127,8 +127,12 @@ export class ServicesEnvHygieneTabComponent {
     return isSecretEnvKey(draft.key, draft.forceSecret);
   });
 
+  private readonly localEditorDraft = linkedSignal(() => this.editorDraft());
+
   updateEditorDraft(patch: Partial<EnvVarEditorDraft>): void {
-    this.editorDraftChange.emit({ ...this.editorDraft(), ...patch });
+    const next = { ...this.localEditorDraft(), ...patch };
+    this.localEditorDraft.set(next);
+    this.editorDraftChange.emit(next);
   }
 
   onStatusFilterChange(value: string): void {

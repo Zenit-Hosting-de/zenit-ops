@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, input, linkedSignal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZAlert,
@@ -134,8 +134,12 @@ export class SubagentsSwarmTabComponent {
   readonly formatTime = formatTime;
   readonly truncateText = truncateText;
 
+  private readonly localSwarmConfig = linkedSignal(() => this.swarmConfig());
+
   patchSwarmConfig(patch: Partial<SwarmLaunchConfig>): void {
-    this.swarmConfigChange.emit({ ...this.swarmConfig(), ...patch });
+    const next = { ...this.localSwarmConfig(), ...patch };
+    this.localSwarmConfig.set(next);
+    this.swarmConfigChange.emit(next);
   }
 
   applySwarmModelPreset(provider: string, model: string, effort: string): void {

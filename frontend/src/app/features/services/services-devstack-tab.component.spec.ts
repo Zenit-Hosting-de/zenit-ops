@@ -883,16 +883,78 @@ describe('ServicesDevstackTabComponent', () => {
       dependsOnInput.value = 'db, redis';
       dependsOnInput.dispatchEvent(new Event('input'));
 
+      const afterDom = {
+        ...initialDraft,
+        name: 'API Gateway',
+        category: 'backend',
+        command: 'go run ./cmd/gw',
+        port: '8081',
+        healthUrl: 'http://127.0.0.1:8081/health',
+        workingDir: 'apps/gateway',
+        restartPolicy: 'on-failure' as const,
+        maxRestarts: '7',
+        dependsOn: 'db, redis',
+      };
       expect(draftSpy.mock.calls).toEqual([
         [{ ...initialDraft, name: 'API Gateway' }],
-        [{ ...initialDraft, category: 'backend' }],
-        [{ ...initialDraft, command: 'go run ./cmd/gw' }],
-        [{ ...initialDraft, port: '8081' }],
-        [{ ...initialDraft, healthUrl: 'http://127.0.0.1:8081/health' }],
-        [{ ...initialDraft, workingDir: 'apps/gateway' }],
-        [{ ...initialDraft, restartPolicy: 'on-failure' }],
-        [{ ...initialDraft, maxRestarts: '7' }],
-        [{ ...initialDraft, dependsOn: 'db, redis' }],
+        [{ ...initialDraft, name: 'API Gateway', category: 'backend' }],
+        [{ ...initialDraft, name: 'API Gateway', category: 'backend', command: 'go run ./cmd/gw' }],
+        [
+          {
+            ...initialDraft,
+            name: 'API Gateway',
+            category: 'backend',
+            command: 'go run ./cmd/gw',
+            port: '8081',
+          },
+        ],
+        [
+          {
+            ...initialDraft,
+            name: 'API Gateway',
+            category: 'backend',
+            command: 'go run ./cmd/gw',
+            port: '8081',
+            healthUrl: 'http://127.0.0.1:8081/health',
+          },
+        ],
+        [
+          {
+            ...initialDraft,
+            name: 'API Gateway',
+            category: 'backend',
+            command: 'go run ./cmd/gw',
+            port: '8081',
+            healthUrl: 'http://127.0.0.1:8081/health',
+            workingDir: 'apps/gateway',
+          },
+        ],
+        [
+          {
+            ...initialDraft,
+            name: 'API Gateway',
+            category: 'backend',
+            command: 'go run ./cmd/gw',
+            port: '8081',
+            healthUrl: 'http://127.0.0.1:8081/health',
+            workingDir: 'apps/gateway',
+            restartPolicy: 'on-failure',
+          },
+        ],
+        [
+          {
+            ...initialDraft,
+            name: 'API Gateway',
+            category: 'backend',
+            command: 'go run ./cmd/gw',
+            port: '8081',
+            healthUrl: 'http://127.0.0.1:8081/health',
+            workingDir: 'apps/gateway',
+            restartPolicy: 'on-failure',
+            maxRestarts: '7',
+          },
+        ],
+        [afterDom],
       ]);
 
       // Null numeric values normalize to empty strings; invalid restart policy is ignored
@@ -903,9 +965,9 @@ describe('ServicesDevstackTabComponent', () => {
       component.onRestartPolicyChange('unsupported-policy');
 
       expect(draftSpy.mock.calls).toEqual([
-        [{ ...initialDraft, port: '' }],
-        [{ ...initialDraft, maxRestarts: '' }],
-        [{ ...initialDraft, restartPolicy: 'always' }],
+        [{ ...afterDom, port: '' }],
+        [{ ...afterDom, port: '', maxRestarts: '' }],
+        [{ ...afterDom, port: '', maxRestarts: '', restartPolicy: 'always' }],
       ]);
       expect(initialDraft).toEqual(createInitialCustomServiceDraft());
     });

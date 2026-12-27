@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, input, output } from '@angular/core';
+import { ChangeDetectionStrategy, Component, input, linkedSignal, output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   ZBadge,
@@ -55,9 +55,12 @@ export class TaskCreatePanelComponent {
   readonly submitTask = output<void>();
 
   readonly categoryOptions = CATEGORY_OPTIONS;
+  private readonly localDraft = linkedSignal(() => this.draft());
 
   patchDraft(patch: Partial<TaskCreateDraft>): void {
-    this.draftChange.emit({ ...this.draft(), ...patch });
+    const next = { ...this.localDraft(), ...patch };
+    this.localDraft.set(next);
+    this.draftChange.emit(next);
   }
 
   onPriorityChange(raw: string): void {

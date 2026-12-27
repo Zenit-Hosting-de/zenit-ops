@@ -243,11 +243,14 @@ export class GraphV4IntelComponent {
     layer: string,
     force: boolean,
   ): Promise<void> {
-    if (view === 'gql' && (force || !this.gqlResult())) {
+    if (view === 'gql' && (force || (!this.gqlResult() && !this.loadingGql()))) {
       await this.runGQL(this.gqlQuery().trim() || DEFAULT_GQL_QUERY, wsId, layer, true);
-    } else if (view === 'contracts' && (force || !this.contractReport())) {
+    } else if (
+      view === 'contracts' &&
+      (force || (!this.contractReport() && !this.loadingContracts()))
+    ) {
       await this.loadContractDrift(wsId, layer);
-    } else if (view === 'intel' && (force || !this.bgIntelReport())) {
+    } else if (view === 'intel' && (force || (!this.bgIntelReport() && !this.loadingIntel()))) {
       await this.loadBackgroundIntel(wsId, layer, false);
     }
   }

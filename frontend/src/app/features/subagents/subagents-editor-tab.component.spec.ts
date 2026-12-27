@@ -421,17 +421,18 @@ describe('SubagentsEditorTabComponent', () => {
         worktree: true,
       });
 
-      component.onAccessChange('read-only');
-      expect(emitted[2]).toEqual({
+      const readOnlyAgainDraft = {
         ...writeDraft,
         access: 'read-only',
         worktree: false,
-      });
+      };
+      component.onAccessChange('read-only');
+      expect(emitted[2]).toEqual(readOnlyAgainDraft);
 
       const escalateCheckbox = requireEl<HTMLInputElement>('z-checkbox input[type="checkbox"]');
       escalateCheckbox.click();
       expect(emitted[3]).toEqual({
-        ...writeDraft,
+        ...readOnlyAgainDraft,
         escalateOnRetry: false,
       });
 
@@ -439,7 +440,8 @@ describe('SubagentsEditorTabComponent', () => {
       expect(codeIconBtn.getAttribute('aria-pressed')).toBe('false');
       codeIconBtn.click();
       expect(emitted[4]).toEqual({
-        ...writeDraft,
+        ...readOnlyAgainDraft,
+        escalateOnRetry: false,
         icon: 'code',
       });
 
